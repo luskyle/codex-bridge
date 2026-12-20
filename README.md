@@ -22,7 +22,7 @@ Codex 启动时读取模型目录。为避免中断对话，同步在检测到 C
 
 ## 安装
 
-目前仅支持 **Linux、systemd 用户服务、Python 3.10–3.15**。需要可用的 GitHub Copilot 账号、DeepSeek API key、可访问 GitHub 和 DeepSeek 的网络，以及支持 `model_catalog_json` 的 Codex 客户端。已测试 Codex `0.178.0-alpha.5`；DeepSeek 官方配置要求 Codex 0.164 或更新版。
+目前支持 **Linux（systemd 用户服务）和 macOS（launchd LaunchAgent），Python 3.10–3.15**。需要可用的 GitHub Copilot 账号、DeepSeek API key、可访问 GitHub 和 DeepSeek 的网络，以及支持 `model_catalog_json` 的 Codex 客户端。已测试 Codex `0.178.0-alpha.5`；DeepSeek 官方配置要求 Codex 0.164 或更新版。
 
 1. 先按 [DeepSeek 官方 Codex 接入指南](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/codex/)配置 DeepSeek。确认 `~/.codex/config.toml` 和包含 `deepseek-flash`、`deepseek-v4-pro` 的 `~/.codex/models.json` 已生成。官方目录包含 DeepSeek 的模型指令和能力设置，本项目不会将其复制进仓库。
 2. 克隆本仓库，创建虚拟环境并安装依赖：
@@ -33,6 +33,8 @@ Codex 启动时读取模型目录。为避免中断对话，同步在检测到 C
    python3 -m venv .venv
    .venv/bin/python -m pip install -r requirements.txt
    ```
+
+   macOS 自带的 `python3` 可能低于 3.10；可先用 Homebrew 安装新版 Python（例如 `brew install python@3.12`），再用 `/opt/homebrew/bin/python3.12 -m venv .venv` 创建虚拟环境。
 
 3. 使用 LiteLLM 的 GitHub 设备授权流程登录。根据终端显示的地址和一次性代码在浏览器授权：
 
@@ -46,11 +48,52 @@ Codex 启动时读取模型目录。为避免中断对话，同步在检测到 C
    .venv/bin/python bridge.py setup
    ```
 
-   首次运行会隐藏输入 DeepSeek API key；已有本项目配置时会复用私有凭据，不会再次询问。脚本设置本地提供商、配置系统服务并同步模型，保留其他 Codex 配置项；默认选择 DeepSeek Flash。原始 Codex 配置和模型目录首次备份到 `~/.codex/backup-copilot-chatgpt/`。保留仓库目录及虚拟环境：systemd 服务依赖其中的脚本和可执行文件。
+   首次运行会隐藏输入 DeepSeek API key；已有本项目配置时会复用私有凭据，不会再次询问。脚本设置本地提供商、配置系统服务（Linux 使用 systemd，macOS 使用 `~/Library/LaunchAgents/` 下的 LaunchAgent）并同步模型，保留其他 Codex 配置项；默认选择 DeepSeek Flash。原始 Codex 配置和模型目录首次备份到 `~/.codex/backup-copilot-chatgpt/`。保留仓库目录及虚拟环境：后台服务依赖其中的脚本和可执行文件。
 
 5. 打开或重启客户端，在模型选择器中选择 `DeepSeek-*` 或 `Copilot ...`。
 
-首次 setup 后，将来重启服务也会使用最后成功同步的目录。服务和定时器在用户 systemd 会话中运行；系统是否在用户退出登录后继续运行取决于系统的 user lingering 设置，本项目不会修改该设置。
+首次 setup 后，将来重启服务也会使用最后成功同步的目录。Linux 下服务和定时器在用户 systemd 会话中运行；系统是否在用户退出登录后继续运行取决于系统的 user lingering 设置，本项目不会修改该设置。macOS 下 LaunchAgent 在用户图形登录会话中运行，登录后自动加载，对话期间每五分钟同步一次。
+
+如果本机开启了系统代理（例如 Clash），`setup` 会在 `~/.codex/config.toml` 中启用 `[features]` 下的 `respect_system_proxy = true`，让 Codex 按系统代理的例外列表直连 `127.0.0.1`。如果没有启用该选项，Codex 可能把本地网关请求发给代理并出现 `502 Bad Gateway`；同时请确认系统代理例外列表包含 `127.0.0.1` 和 `localhost`。
+
+## 图形界面（Qt）
+
+项目提供一个基于 PySide6 的本地控制面板，不必手动执行服务命令：
+
+```bash
+.venv/bin/python gui.py
+```
+
+macOS 上还可以生成可双击启动的应用图标（安装到 `~/Applications/Codex Bridge.app`）：
+
+```bash
+.venv/bin/python install_macos_app.py
+open -a "$HOME/Applications/Codex Bridge.app"
+```
+
+界面支持：
+
+- 查看网关状态、模型数量、GitHub Copilot 授权状态和 DeepSeek API key 状态；
+- 查看 DeepSeek 余额、GitHub Copilot 剩余额度和最近一轮 Token 生成速度；
+- 一键启动、停止、重启本地网关；
+- 在界面中安全保存 DeepSeek API key，保存后自动重启网关；
+- 切换 Codex 默认模型（切换后需完全退出并重新打开 ChatGPT/Codex）；
+- 登录或重新授权 GitHub Copilot、立即同步模型、初始化/修复 Codex 配置；
+- 打开用量面板、配置目录、日志目录和 Codex 目录。
+
+同步模型和初始化/修复配置仍然需要先完全退出 ChatGPT/Codex 客户端；若检测到客户端正在运行，界面会提示更新已推迟。
+
+## 用量与 Token 速度
+
+`setup` 会在 Codex 中安装本地插件 `copilot-usage@codex-copilot-deepseek`（源码在仓库的 `codex-plugin/`），并配置用量显示：
+
+- **Codex 插件**：插件提供 `copilot_usage` MCP 服务、`usage_status` 工具和 `copilot-usage` 技能。桌面端插件列表中会显示 **Copilot Usage**；可以在输入框通过插件选择/提及它，或直接对 Codex 说“显示用量”。工具调用会以 MCP App 形式打开交互式用量面板，包含余额、Copilot 用量进度和最近几轮 Token 速度表格，并定时刷新；如果先显示为内联卡片，展开即可进入侧栏标签页。
+- **Codex CLI 状态栏**：写入 `[tui]` 的 `status_line_provider`，底部状态栏直接显示当前模型、DeepSeek 余额、Copilot 剩余额度（超出时会标红）和最近一轮的输出速度（tok/s）。状态栏由插件的 `usage_mcp.py` stdio MCP 服务提供，Codex 每秒刷新一次，余额和额度缓存 60 秒。
+- **网页备用面板**：本地用量服务监听 `127.0.0.1:41438`，可直接打开 `http://127.0.0.1:41438/dashboard`，或在 Qt 面板点击“打开用量面板”。
+
+数据来源：DeepSeek 官方 `/user/balance` 接口、GitHub Copilot `/copilot_internal/user` 接口，以及 `~/.codex/sessions/` 中最新的 Codex 会话记录（用于计算每轮输出 Token 速度）。查询失败时会显示缓存数据或错误提示，不会影响网关本身。
+
+`enable_mcp_apps` 目前是 Codex 的实验性功能，若 Codex 后续版本调整该扩展机制，相关行为可能变化。
 
 ## 使用与维护
 
@@ -60,7 +103,15 @@ Codex 启动时读取模型目录。为避免中断对话，同步在检测到 C
 .venv/bin/python bridge.py sync
 ```
 
-查看服务、定时器和错误日志：
+也可以直接用命令行启动、停止或重启网关：
+
+```bash
+.venv/bin/python bridge.py start
+.venv/bin/python bridge.py stop
+.venv/bin/python bridge.py restart
+```
+
+查看服务、定时器和错误日志（Linux）：
 
 ```bash
 systemctl --user status copilot-chatgpt.service copilot-chatgpt-sync.timer
@@ -69,12 +120,29 @@ journalctl --user -u copilot-chatgpt-sync.service -n 50 --no-pager
 journalctl --user -u copilot-chatgpt.service -n 50 --no-pager
 ```
 
+查看服务状态和日志（macOS）：
+
+```bash
+launchctl print gui/$(id -u)/com.copilot-chatgpt.gateway
+launchctl print gui/$(id -u)/com.copilot-chatgpt.sync
+tail -n 50 ~/Library/Logs/copilot-chatgpt/gateway.err.log
+tail -n 50 ~/Library/Logs/copilot-chatgpt/sync.err.log
+```
+
 同步失败会保留先前的目录；重启失败会尝试恢复旧文件和旧服务。目录名冲突时跳过非本工具管理的条目。若授权失效，请关闭客户端后重新运行 `login`（先按需移走旧的私有 `access-token` 文件），再运行 `sync`。模型选择器不更新时，请确认定时器无错误、客户端及后台进程完全退出后重新启动。
 
-停止服务：
+停止服务（Linux）：
 
 ```bash
 systemctl --user disable --now copilot-chatgpt-sync.timer copilot-chatgpt.service
+```
+
+停止服务（macOS）：
+
+```bash
+launchctl bootout gui/$(id -u)/com.copilot-chatgpt.gateway
+launchctl bootout gui/$(id -u)/com.copilot-chatgpt.sync
+rm ~/Library/LaunchAgents/com.copilot-chatgpt.gateway.plist ~/Library/LaunchAgents/com.copilot-chatgpt.sync.plist
 ```
 
 需要恢复原配置时，先关闭客户端并停止服务，然后手动比较和恢复 `~/.codex/backup-copilot-chatgpt/` 中的备份。备份是首次安装时的快照，直接覆盖会丢失安装后添加的设置。凭据保存在 `~/.config/copilot-chatgpt/`；确认不再需要后可由本人手动删除。

@@ -1,3 +1,4 @@
-litellm==1.114.0
+litellm[proxy]==1.114.0
+PySide6>=6.8,<7
 a2a-sdk==1.1.0
 tomlkit>=0.13,<1

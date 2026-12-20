@@ -1,0 +1,28 @@
+{
+  "name": "copilot-usage",
+  "version": "1.0.0",
+  "description": "Show DeepSeek balance, GitHub Copilot remaining quota and recent Codex token generation speed in an interactive panel.",
+  "author": {
+    "name": "Codex Copilot DeepSeek"
+  },
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Copilot Usage",
+    "shortDescription": "Show DeepSeek & Copilot usage and token speed",
+    "longDescription": "Displays your DeepSeek account balance, GitHub Copilot remaining premium quota, reset date and recent Codex token generation speed. Opens an interactive panel that refreshes automatically.",
+    "developerName": "Codex Copilot DeepSeek",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read"
+    ],
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg",
+    "defaultPrompt": [
+      "显示 DeepSeek 和 GitHub Copilot 的用量与 Token 速度",
+      "Show my DeepSeek balance and GitHub Copilot remaining quota"
+    ],
+    "brandColor": "#2563eb"
+  }
+}

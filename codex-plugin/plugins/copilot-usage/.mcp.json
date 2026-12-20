@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "copilot_usage": {
+      "command": "/Users/luskyle/project/codex-copilot-deepseek/.venv/bin/python",
+      "args": [
+        "-u",
+        "/Users/luskyle/project/codex-copilot-deepseek/usage_mcp.py"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "HOME",
+        "CODEX_HOME"
+      ]
+    }
+  }
+}

@@ -9,7 +9,10 @@ import fcntl
 import getpass
 import json
 import os
+import plistlib
 import secrets
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +30,7 @@ from litellm.llms.github_copilot.common_utils import get_copilot_default_headers
 from litellm.proxy.common_utils.codex_model_catalog import codex_base_instructions
 from litellm.proxy.common_utils.codex_model_translation import CodexCapabilities, codex_fallback_entry
 
+IS_MACOS = sys.platform == "darwin"
 HOME = Path.home()
 CONFIG = HOME / ".config" / "copilot-chatgpt"
 CODEX = HOME / ".codex"
@@ -36,10 +40,22 @@ STATE_FILE = CONFIG / "managed-models.json"
 SERVICE_FILE = HOME / ".config/systemd/user/copilot-chatgpt.service"
 SYNC_SERVICE = HOME / ".config/systemd/user/copilot-chatgpt-sync.service"
 TIMER_FILE = HOME / ".config/systemd/user/copilot-chatgpt-sync.timer"
+USAGE_SERVICE = HOME / ".config/systemd/user/copilot-chatgpt-usage.service"
+GATEWAY_LABEL = "com.copilot-chatgpt.gateway"
+SYNC_LABEL = "com.copilot-chatgpt.sync"
+USAGE_LABEL = "com.copilot-chatgpt.usage"
+LAUNCH_GATEWAY = HOME / "Library/LaunchAgents" / f"{GATEWAY_LABEL}.plist"
+LAUNCH_SYNC = HOME / "Library/LaunchAgents" / f"{SYNC_LABEL}.plist"
+LAUNCH_USAGE = HOME / "Library/LaunchAgents" / f"{USAGE_LABEL}.plist"
+LOG_DIR = HOME / "Library/Logs/copilot-chatgpt"
 TOKEN_FILE = CONFIG / "github-token/access-token"
 ENV_FILE = CONFIG / "service.env"
 DEEPSEEK_ENV = CONFIG / "deepseek.env"
 PORT = 41437
+USAGE_PORT = 41438
+PLUGIN_NAME = "copilot-usage"
+PLUGIN_MARKETPLACE = "codex-copilot-deepseek"
+PLUGIN_VERSION = "1.0.0"
 MODEL_URL = "https://api.githubcopilot.com/models"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 CODEX_INCOMPATIBLE = {
@@ -219,7 +235,7 @@ def merge(config: dict, catalog: dict, state: dict, models: list[dict]) -> tuple
     return config, catalog, {"models": sorted(managed)}
 
 
-def client_busy() -> bool:
+def linux_client_busy() -> bool:
     for proc in Path("/proc").iterdir():
         if not proc.name.isdecimal() or int(proc.name) == os.getpid():
             continue
@@ -241,8 +257,120 @@ def client_busy() -> bool:
     return False
 
 
+def macos_process_busy(lines: list[str]) -> bool:
+    for line in lines:
+        fields = line.strip().split(None, 2)
+        if len(fields) < 3:
+            continue
+        pid, stat, command = fields
+        if not pid.isdecimal() or int(pid) == os.getpid() or stat.startswith("Z"):
+            continue
+        executable = Path(command.split(None, 1)[0]).name
+        if executable in {"ChatGPT", "codex"} or any(
+            marker in command for marker in ("/ChatGPT.app/", "/Codex.app/", "/usr/lib/chatgpt/")
+        ):
+            return True
+    return False
+
+
+def macos_client_busy() -> bool:
+    result = subprocess.run(
+        ["/bin/ps", "-ww", "-axo", "pid=,stat=,args="],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0 and macos_process_busy(result.stdout.splitlines()):
+        return True
+    lsof = "/usr/sbin/lsof" if Path("/usr/sbin/lsof").exists() else "lsof"
+    try:
+        result = subprocess.run(
+            [lsof, "-nP", f"-iTCP:{PORT}", "-sTCP:ESTABLISHED", "-t"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return bool(result.stdout.strip())
+
+
+def client_busy() -> bool:
+    if IS_MACOS:
+        return macos_client_busy()
+    return linux_client_busy()
+
+
 def systemctl(*args: str) -> None:
     subprocess.run(["systemctl", "--user", *args], check=True)
+
+
+def launchctl(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True, check=False)
+
+
+def gateway_active() -> bool:
+    if IS_MACOS:
+        return launchctl("print", f"gui/{os.getuid()}/{GATEWAY_LABEL}").returncode == 0
+    return subprocess.run(
+        ["systemctl", "--user", "is-active", "--quiet", "copilot-chatgpt.service"],
+        check=False,
+    ).returncode == 0
+
+
+def restart_gateway(active: bool) -> None:
+    if IS_MACOS:
+        if not active:
+            return
+        target = f"gui/{os.getuid()}/{GATEWAY_LABEL}"
+        result = launchctl("kickstart", "-k", target)
+        if result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, ["launchctl", "kickstart", "-k", target], result.stderr)
+    else:
+        systemctl("try-restart", "copilot-chatgpt.service")
+
+
+def start_gateway() -> None:
+    if IS_MACOS:
+        target = f"gui/{os.getuid()}/{GATEWAY_LABEL}"
+        if launchctl("print", target).returncode == 0:
+            result = launchctl("kickstart", "-k", target)
+        else:
+            if not LAUNCH_GATEWAY.exists():
+                raise RuntimeError("Gateway LaunchAgent is not installed; run setup first.")
+            result = launchctl("bootstrap", f"gui/{os.getuid()}", str(LAUNCH_GATEWAY))
+        if result.returncode:
+            raise RuntimeError(f"launchctl failed: {result.stderr.strip()}")
+    else:
+        if not SERVICE_FILE.exists():
+            raise RuntimeError("Gateway systemd service is not installed; run setup first.")
+        systemctl("start", "copilot-chatgpt.service")
+
+
+def stop_gateway() -> None:
+    if IS_MACOS:
+        target = f"gui/{os.getuid()}/{GATEWAY_LABEL}"
+        if launchctl("print", target).returncode == 0:
+            result = launchctl("bootout", target)
+            if result.returncode:
+                raise RuntimeError(f"launchctl failed: {result.stderr.strip()}")
+    else:
+        systemctl("stop", "copilot-chatgpt.service")
+
+
+def restart_gateway_service() -> None:
+    if IS_MACOS:
+        target = f"gui/{os.getuid()}/{GATEWAY_LABEL}"
+        if launchctl("print", target).returncode == 0:
+            result = launchctl("kickstart", "-k", target)
+            if result.returncode:
+                raise RuntimeError(f"launchctl failed: {result.stderr.strip()}")
+        else:
+            start_gateway()
+    else:
+        if not SERVICE_FILE.exists():
+            raise RuntimeError("Gateway systemd service is not installed; run setup first.")
+        systemctl("restart", "copilot-chatgpt.service")
 
 
 def wait_ready() -> None:
@@ -289,17 +417,14 @@ def sync_locked() -> bool:
         return True
     previous = {path: path.read_text(encoding="utf-8") if path.exists() else None for path in outputs}
     restart_attempted = False
-    active = subprocess.run(
-        ["systemctl", "--user", "is-active", "--quiet", "copilot-chatgpt.service"],
-        check=False,
-    ).returncode == 0
+    active = gateway_active()
     try:
         for path, text in outputs.items():
             atomic_write(path, text)
         if client_busy():
             raise RuntimeError("A client started during synchronization; rolling back.")
         restart_attempted = True
-        systemctl("try-restart", "copilot-chatgpt.service")
+        restart_gateway(active)
         if active:
             wait_ready()
     except Exception as error:
@@ -310,7 +435,7 @@ def sync_locked() -> bool:
                 atomic_write(path, text)
         if restart_attempted:
             try:
-                systemctl("try-restart", "copilot-chatgpt.service")
+                restart_gateway(active)
                 if active:
                     wait_ready()
             except (subprocess.CalledProcessError, RuntimeError, ValueError, OSError) as rollback_error:
@@ -331,6 +456,127 @@ def quoted(value: str) -> str:
     return json.dumps(value, ensure_ascii=True)
 
 
+def shell_command(argv: list[str]) -> str:
+    return " ".join(shlex.quote(arg) for arg in argv)
+
+
+def launchd_gateway(executable: str) -> dict:
+    gateway = str(Path(executable).parent / "litellm")
+    command = (
+        f"set -a; . {shlex.quote(str(ENV_FILE))}; . {shlex.quote(str(DEEPSEEK_ENV))}; set +a; "
+        f"export GITHUB_COPILOT_TOKEN_DIR={shlex.quote(str(TOKEN_FILE.parent))}; "
+        f"exec {shell_command([gateway, '--config', str(CONFIG_FILE), '--host', '127.0.0.1', '--port', str(PORT)])}"
+    )
+    return {
+        "Label": GATEWAY_LABEL,
+        "ProgramArguments": ["/bin/sh", "-c", command],
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 5,
+        "StandardOutPath": str(LOG_DIR / "gateway.log"),
+        "StandardErrorPath": str(LOG_DIR / "gateway.err.log"),
+    }
+
+
+def launchd_sync(executable: str, script: str) -> dict:
+    return {
+        "Label": SYNC_LABEL,
+        "ProgramArguments": [executable, script, "sync"],
+        "EnvironmentVariables": {
+            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+            "LITELLM_TELEMETRY": "False",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        "StartInterval": 300,
+        "StandardOutPath": str(LOG_DIR / "sync.log"),
+        "StandardErrorPath": str(LOG_DIR / "sync.err.log"),
+    }
+
+
+def launchd_usage(executable: str) -> dict:
+    script = Path(__file__).resolve().parent / "usage_server.py"
+    return {
+        "Label": USAGE_LABEL,
+        "ProgramArguments": [executable, "-u", str(script), "--port", str(USAGE_PORT)],
+        "EnvironmentVariables": {
+            "PYTHONUNBUFFERED": "1",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ThrottleInterval": 5,
+        "StandardOutPath": str(LOG_DIR / "usage.log"),
+        "StandardErrorPath": str(LOG_DIR / "usage.err.log"),
+    }
+
+
+def install_codex_plugin(executable: str) -> Path:
+    source = Path(__file__).resolve().parent / "codex-plugin"
+    marketplace = CONFIG / "codex-plugin"
+    marketplace.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.copytree(source, marketplace, dirs_exist_ok=True)
+    plugin_dir = marketplace / "plugins" / PLUGIN_NAME
+    mcp = {
+        "mcpServers": {
+            "copilot_usage": {
+                "command": executable,
+                "args": ["-u", str(Path(__file__).resolve().parent / "usage_mcp.py")],
+                "cwd": ".",
+                "env_vars": ["HOME", "CODEX_HOME"],
+            }
+        }
+    }
+    atomic_write(plugin_dir / ".mcp.json", json.dumps(mcp, indent=2) + "\n", 0o644)
+    cache = CODEX / "plugins" / "cache" / PLUGIN_MARKETPLACE / PLUGIN_NAME / PLUGIN_VERSION
+    if cache.exists():
+        shutil.rmtree(cache)
+    shutil.copytree(plugin_dir, cache)
+    return marketplace
+
+
+def validate_services(files: dict[Path, str]) -> None:
+    if IS_MACOS:
+        result = subprocess.run(
+            ["plutil", "-lint", *map(str, files)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode or result.stderr.strip():
+            raise RuntimeError(f"Invalid launchd property list: {result.stderr.strip() or result.stdout.strip()}")
+    else:
+        result = subprocess.run(
+            ["systemd-analyze", "--user", "verify", *map(str, files)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode or result.stderr.strip():
+            raise RuntimeError(f"Invalid systemd unit: {result.stderr.strip()}")
+
+
+def load_services() -> None:
+    if IS_MACOS:
+        uid = os.getuid()
+        for label, path in (
+            (GATEWAY_LABEL, LAUNCH_GATEWAY),
+            (SYNC_LABEL, LAUNCH_SYNC),
+            (USAGE_LABEL, LAUNCH_USAGE),
+        ):
+            launchctl("bootout", f"gui/{uid}/{label}")
+            result = launchctl("bootstrap", f"gui/{uid}", str(path))
+            if result.returncode:
+                raise RuntimeError(f"launchctl bootstrap failed for {path}: {result.stderr.strip()}")
+    else:
+        systemctl(
+            "enable",
+            "--now",
+            "copilot-chatgpt.service",
+            "copilot-chatgpt-sync.timer",
+            "copilot-chatgpt-usage.service",
+        )
+
+
 def setup() -> None:
     if client_busy():
         raise RuntimeError("Close ChatGPT/Codex and finish gateway requests before setup.")
@@ -349,7 +595,14 @@ def setup() -> None:
     eligible_models(fetch_models())
     if not ENV_FILE.exists():
         atomic_write(ENV_FILE, "LITELLM_MASTER_KEY=sk-" + secrets.token_urlsafe(32) + "\nLITELLM_LOCAL_MODEL_COST_MAP=True\nLITELLM_TELEMETRY=False\n")
-    if not DEEPSEEK_ENV.exists():
+    key = ""
+    if DEEPSEEK_ENV.exists():
+        key = next(
+            (line.partition("=")[2].strip() for line in DEEPSEEK_ENV.read_text(encoding="utf-8").splitlines()
+             if line.startswith("API_GPT_DEEPSEEK=")),
+            "",
+        )
+    if not key:
         key = getpass.getpass("DeepSeek API key: ").strip()
         if not key or any(c in key for c in "\r\n"):
             raise ValueError("A nonempty single-line DeepSeek API key is required.")
@@ -374,14 +627,38 @@ def setup() -> None:
     if doc.get("model") not in {"deepseek-flash", "deepseek-v4-pro"}:
         doc["model"] = "deepseek-flash"
     doc["model_catalog_json"] = str(CATALOG_FILE)
+    features = doc.setdefault("features", tomlkit.table())
+    features["respect_system_proxy"] = True
+    features["enable_mcp_apps"] = True
+    doc["suppress_unstable_features_warning"] = True
+    executable = str(Path(sys.executable).absolute())
+    gateway = str(Path(executable).parent / "litellm")
+    script = str(Path(__file__).resolve())
+    usage_server_script = str(Path(__file__).resolve().parent / "usage_server.py")
+    marketplace = install_codex_plugin(executable)
+    marketplaces = doc.setdefault("marketplaces", tomlkit.table())
+    marketplace_table = tomlkit.table()
+    marketplace_table["source_type"] = "local"
+    marketplace_table["source"] = str(marketplace)
+    marketplaces[PLUGIN_MARKETPLACE] = marketplace_table
+    plugins = doc.setdefault("plugins", tomlkit.table())
+    plugin_table = tomlkit.table()
+    plugin_table["enabled"] = True
+    plugins[f"{PLUGIN_NAME}@{PLUGIN_MARKETPLACE}"] = plugin_table
+    servers = doc.get("mcp_servers")
+    if servers is not None and "copilot_usage" in servers:
+        del servers["copilot_usage"]
+        if len(servers) == 0:
+            del doc["mcp_servers"]
+    tui = doc.setdefault("tui", tomlkit.table())
+    statusline_provider = tomlkit.inline_table()
+    statusline_provider.update({"server": "copilot_usage", "tool": "usage_status"})
+    tui["status_line_provider"] = statusline_provider
     providers = doc.setdefault("model_providers", tomlkit.table())
     provider = tomlkit.table()
     provider.update({"name": "DeepSeek and GitHub Copilot", "base_url": f"http://127.0.0.1:{PORT}/v1", "wire_api": "responses"})
     provider["auth"] = {"command": "/usr/bin/sed", "args": ["-n", "s/^LITELLM_MASTER_KEY=//p", str(ENV_FILE)]}
     providers["local_router"] = provider
-    executable = str(Path(sys.executable).absolute())
-    gateway = str(Path(executable).parent / "litellm")
-    script = str(Path(__file__).resolve())
     unit = f"""[Unit]
 Description=Local GitHub Copilot gateway for Codex
 After=network-online.target
@@ -410,6 +687,21 @@ Environment=LITELLM_LOCAL_MODEL_COST_MAP=True
 Environment=LITELLM_TELEMETRY=False
 ExecStart={quoted(executable)} {quoted(script)} sync
 """
+    usage_unit = f"""[Unit]
+Description=Local usage dashboard for the Codex bridge
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart={quoted(executable)} -u {quoted(usage_server_script)} --port {USAGE_PORT}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
+"""
     timer = """[Unit]
 Description=Refresh Copilot models for Codex
 
@@ -420,19 +712,20 @@ OnUnitActiveSec=5min
 [Install]
 WantedBy=timers.target
 """
-    units = {SERVICE_FILE: unit, SYNC_SERVICE: sync_unit, TIMER_FILE: timer}
+    if IS_MACOS:
+        LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        units = {
+            LAUNCH_GATEWAY: plistlib.dumps(launchd_gateway(executable)).decode("utf-8"),
+            LAUNCH_SYNC: plistlib.dumps(launchd_sync(executable, script)).decode("utf-8"),
+            LAUNCH_USAGE: plistlib.dumps(launchd_usage(executable)).decode("utf-8"),
+        }
+    else:
+        units = {SERVICE_FILE: unit, SYNC_SERVICE: sync_unit, TIMER_FILE: timer, USAGE_SERVICE: usage_unit}
     old_units = {path: path.read_text(encoding="utf-8") if path.exists() else None for path in units}
     try:
         for path, content in units.items():
             atomic_write(path, content, 0o644)
-        result = subprocess.run(
-            ["systemd-analyze", "--user", "verify", *map(str, units)],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if result.returncode or result.stderr.strip():
-            raise RuntimeError(f"Invalid systemd unit: {result.stderr.strip()}")
+        validate_services(units)
     except Exception:
         for path, content in old_units.items():
             if content is None:
@@ -440,10 +733,11 @@ WantedBy=timers.target
             else:
                 atomic_write(path, content, 0o644)
         raise
-    systemctl("daemon-reload")
+    if not IS_MACOS:
+        systemctl("daemon-reload")
     if not sync():
         raise RuntimeError("A client became active during setup; retry when it is closed.")
-    systemctl("enable", "--now", "copilot-chatgpt.service", "copilot-chatgpt-sync.timer")
+    load_services()
     wait_ready()
     atomic_write(config_path, tomlkit.dumps(doc))
     print("Setup complete. Start or restart ChatGPT/Codex to load the catalog.")
@@ -464,12 +758,29 @@ def login() -> None:
     print("GitHub Copilot authorization saved.")
 
 
+def start() -> None:
+    start_gateway()
+    wait_ready()
+    print("Gateway started.")
+
+
+def stop() -> None:
+    stop_gateway()
+    print("Gateway stopped.")
+
+
+def restart() -> None:
+    restart_gateway_service()
+    wait_ready()
+    print("Gateway restarted.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("login", "setup", "sync"))
+    parser.add_argument("command", choices=("login", "setup", "sync", "start", "stop", "restart"))
     args = parser.parse_args()
     try:
-        {"login": login, "setup": setup, "sync": sync}[args.command]()
+        {"login": login, "setup": setup, "sync": sync, "start": start, "stop": stop, "restart": restart}[args.command]()
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.CalledProcessError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

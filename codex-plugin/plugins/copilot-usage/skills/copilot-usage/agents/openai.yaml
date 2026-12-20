@@ -1,0 +1,6 @@
+interface:
+  display_name: "Copilot Usage"
+  short_description: "Show DeepSeek & Copilot usage and token speed"
+  default_prompt: "Use $copilot-usage to show my DeepSeek balance, GitHub Copilot remaining quota and recent token speed."
+policy:
+  allow_implicit_invocation: true

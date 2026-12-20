@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import threading
 LOCAL_BYPASS = ("127.0.0.1", "localhost", "::1")
 PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy")
 PROXY_KEYS = (*PROXY_VARIABLES, "no_proxy")
+MANAGED_SERVICE_MARKER = "CODEX_BRIDGE_MANAGED_SYSTEM_PROXY"
 
 _LOCK = threading.Lock()
 _RUNTIME: dict[str, object] = {"original": None, "managed": set()}
@@ -234,6 +236,18 @@ def apply_settings(environ, settings: dict[str, str], managed=()) -> set[str]:
     return managed_keys
 
 
+def clear_managed_environment(environ=None) -> bool:
+    """Drop cached proxy variables written for an old service when the launcher refreshes them."""
+    target = os.environ if environ is None else environ
+    if target.get(MANAGED_SERVICE_MARKER) != "1":
+        return False
+    for key in PROXY_KEYS:
+        target.pop(key, None)
+        target.pop(key.upper(), None)
+    target.pop(MANAGED_SERVICE_MARKER, None)
+    return True
+
+
 def apply_to_environ(detected: dict[str, str] | None = None) -> dict[str, str]:
     """Apply detected proxy variables to `os.environ`, refreshing values we manage."""
     with _LOCK:
@@ -256,7 +270,25 @@ def enriched_environ(base=None) -> dict[str, str]:
     return result
 
 
+def shell_exports(settings: dict[str, str] | None = None) -> str:
+    values = detect_proxy() if settings is None else settings
+    return "".join(f"export {key}={shlex.quote(value)}\n" for key, value in values.items())
+
+
 def _reset_runtime_state() -> None:
     with _LOCK:
         _RUNTIME["original"] = None
         _RUNTIME["managed"] = set()
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments != ["--shell"]:
+        print("Usage: system_proxy.py --shell", file=sys.stderr)
+        return 2
+    sys.stdout.write(shell_exports())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

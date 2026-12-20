@@ -58,11 +58,12 @@ Codex 启动时读取模型目录。为避免中断对话，同步在检测到 C
 
 - 网关通过 `gateway_launcher.py` 启动，在启动时读取系统代理并写入上游请求环境；模型同步、GitHub 授权、用量查询和图形界面触发的命令也会读取同一份代理设置。
 - macOS 读取“系统设置 → 网络 → 代理”中的手动 HTTP/HTTPS/SOCKS 配置（即 `scutil --proxy` 的结果）；Linux 读取 GNOME 的手动代理配置；如果进程环境中已经存在 `http_proxy`、`https_proxy` 或 `all_proxy`，则优先使用环境变量。
-- `setup` 会把检测到的代理写入 `~/.codex/config.toml` 的 `[shell_environment_policy.set]`，因此通过 Codex 终端执行的命令也能连接 Clash，无需依赖 `~/.zshrc` 中的 `http_proxy`。已有的用户自定义值不会被覆盖，系统代理关闭后由本工具写入的条目会被自动清理。
+- `setup` 会生成 `~/.config/copilot-chatgpt/shell-proxy.sh`，并在 `~/.zshenv` 中加入带标记的启动钩子（已有文件会先备份到 `~/.config/copilot-chatgpt/backups/`）。之后每个新的 zsh（包括 Codex 桌面端终端启动的命令）都会动态读取当前系统代理，即使 Codex 本身由 Finder 启动、没有继承 `http_proxy` 也能工作；代码块会在系统代理关闭或端口变化时自动更新。Linux 下使用 bash 时也会安装到 bash 启动文件。
+- `setup` 还会把检测到的代理写入 `~/.codex/config.toml` 的 `[shell_environment_policy.set]`，作为 Codex 自身启动子进程时的补充。已有的用户自定义值不会被覆盖，系统代理关闭后由本工具写入的条目会被自动清理。
 - `no_proxy` 始终包含 `127.0.0.1`、`localhost` 和 `::1`，并合并系统代理的例外列表，保证发往本地网关和用量服务的请求不会绕进代理。
 - `setup` 同时启用 `[features]` 下的 `respect_system_proxy = true`，让 Codex 自身的请求按系统代理例外列表直连 `127.0.0.1`。如果没有该选项或系统代理例外列表缺少 `127.0.0.1`、`localhost`，Codex 可能把本地网关请求发给代理并出现 `502 Bad Gateway`。
 
-Clash 监听的端口或代理开关发生变化后，重启网关（`bridge.py restart` 或界面中的“重启网关”）即可让上游请求使用新设置；修改 Codex 终端环境需要重新运行 `setup`（或界面中的“初始化 / 修复 Codex 配置”），并重启 ChatGPT/Codex。项目不会自动求值 PAC 脚本；仅启用 SOCKS 时会写入 `all_proxy`，需要客户端支持 SOCKS（使用 Clash Verge 混合端口时建议同时开启系统 HTTP/HTTPS 代理）。
+Clash 监听的端口或代理开关发生变化后，重启网关（`bridge.py restart` 或界面中的“重启网关”）会先刷新 `service.env` 中的代理块再重启，因此上游请求会使用新设置；Codex 终端里的新命令通过 `~/.zshenv` 钩子自动读取新设置，无需重启 Codex。项目不会自动求值 PAC 脚本；仅启用 SOCKS 时会写入 `all_proxy`，需要客户端支持 SOCKS（使用 Clash Verge 混合端口时建议同时开启系统 HTTP/HTTPS 代理）。
 
 ## 图形界面（Qt）
 

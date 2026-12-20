@@ -136,12 +136,36 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(result["http_proxy"], "http://127.0.0.1:7897")
         self.assertNotIn("http_proxy", base)
 
+    def test_shell_exports_are_quoted_for_eval(self):
+        output = system_proxy.shell_exports({
+            "http_proxy": "http://127.0.0.1:7897",
+            "no_proxy": "127.0.0.1,localhost,::1",
+        })
+        self.assertEqual(
+            output,
+            "export http_proxy=http://127.0.0.1:7897\nexport no_proxy=127.0.0.1,localhost,::1\n",
+        )
+
+    def test_clear_managed_environment_removes_only_cached_proxy_values(self):
+        env = {
+            system_proxy.MANAGED_SERVICE_MARKER: "1",
+            "http_proxy": "http://127.0.0.1:7897",
+            "HTTPS_PROXY": "http://127.0.0.1:7897",
+            "no_proxy": "localhost",
+            "KEEP": "1",
+        }
+        self.assertTrue(system_proxy.clear_managed_environment(env))
+        self.assertEqual(env, {"KEEP": "1"})
+        self.assertFalse(system_proxy.clear_managed_environment(env))
+
 
 class GatewayLauncherTests(unittest.TestCase):
     def test_execs_litellm_after_applying_proxy(self):
-        with patch.object(gateway_launcher.system_proxy, "apply_to_environ", return_value={"http_proxy": "http://127.0.0.1:7897"}) as apply, \
+        with patch.object(gateway_launcher.system_proxy, "clear_managed_environment") as clear, \
+             patch.object(gateway_launcher.system_proxy, "apply_to_environ", return_value={"http_proxy": "http://127.0.0.1:7897"}) as apply, \
              patch.object(gateway_launcher.os, "execv") as execv:
             gateway_launcher.main(["--config", "config.yaml", "--port", "41437"])
+        clear.assert_called_once_with()
         apply.assert_called_once_with()
         litellm = str(Path(sys.executable).absolute().parent / "litellm")
         execv.assert_called_once_with(litellm, [litellm, "--config", "config.yaml", "--port", "41437"])

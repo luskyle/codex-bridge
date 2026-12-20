@@ -10,6 +10,7 @@ import getpass
 import json
 import os
 import plistlib
+import re
 import secrets
 import shlex
 import shutil
@@ -63,6 +64,11 @@ EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 CODEX_INCOMPATIBLE = {
     "grok-4.7": "rejects tool formats sent by Codex 0.178.0-alpha.5",
 }
+SHELL_PROXY_MARKER = "_CODEX_BRIDGE_SYSTEM_PROXY"
+SHELL_HOOK_START = "# >>> codex-copilot-deepseek system proxy >>>"
+SHELL_HOOK_END = "# <<< codex-copilot-deepseek system proxy <<<"
+GATEWAY_PROXY_START = "# >>> codex-copilot-deepseek gateway proxy >>>"
+GATEWAY_PROXY_END = "# <<< codex-copilot-deepseek gateway proxy <<<"
 
 
 def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
@@ -467,6 +473,10 @@ def gateway_launcher() -> Path:
     return Path(__file__).resolve().parent / "gateway_launcher.py"
 
 
+def shell_proxy_script() -> Path:
+    return CONFIG / "shell-proxy.sh"
+
+
 def read_managed_shell_proxy() -> dict[str, str]:
     try:
         data = json.loads((CONFIG / "codex-proxy-env.json").read_text(encoding="utf-8"))
@@ -474,10 +484,11 @@ def read_managed_shell_proxy() -> dict[str, str]:
         return {}
     if not isinstance(data, dict):
         return {}
+    allowed = (*system_proxy.PROXY_KEYS, SHELL_PROXY_MARKER)
     return {
         key: value
         for key, value in data.items()
-        if key in system_proxy.PROXY_KEYS and isinstance(value, str)
+        if key in allowed and isinstance(value, str)
     }
 
 
@@ -514,6 +525,16 @@ def sync_codex_shell_proxy(doc, detected: dict[str, str]) -> dict[str, str]:
         elif current is not None and previous_value is not None and current == previous_value:
             del env_table[key]
 
+    existing_marker = env_table.get(SHELL_PROXY_MARKER)
+    current_marker = str(existing_marker) if existing_marker is not None else None
+    previous_marker = previous.get(SHELL_PROXY_MARKER)
+    if managed:
+        if current_marker is None or current_marker == previous_marker or current_marker == "1":
+            env_table[SHELL_PROXY_MARKER] = "1"
+            managed[SHELL_PROXY_MARKER] = "1"
+    elif current_marker is not None and previous_marker is not None and current_marker == previous_marker:
+        del env_table[SHELL_PROXY_MARKER]
+
     if len(env_table) == 0:
         del policy["set"]
     if len(policy) == 0:
@@ -524,6 +545,82 @@ def sync_codex_shell_proxy(doc, detected: dict[str, str]) -> dict[str, str]:
     else:
         state_file.unlink(missing_ok=True)
     return managed
+
+
+def render_shell_proxy_script(executable: str, helper: Path) -> str:
+    python = shlex.quote(executable)
+    module = shlex.quote(str(helper))
+    return f"""# Managed by codex-copilot-deepseek. Refreshes system proxy settings for new shells.
+if [ "${{{SHELL_PROXY_MARKER}:-}}" = "1" ]; then
+    unset http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY
+fi
+if [ -z "${{http_proxy:-}}" ] && [ -z "${{HTTP_PROXY:-}}" ] && [ -z "${{https_proxy:-}}" ] && [ -z "${{HTTPS_PROXY:-}}" ] && [ -z "${{all_proxy:-}}" ] && [ -z "${{ALL_PROXY:-}}" ]; then
+    __codex_bridge_proxy="$({python} {module} --shell 2>/dev/null)" || __codex_bridge_proxy=""
+    if [ -n "$__codex_bridge_proxy" ]; then
+        eval "$__codex_bridge_proxy"
+    fi
+    unset __codex_bridge_proxy
+fi
+"""
+
+
+def _shell_hook_targets(home: Path) -> list[Path]:
+    targets = [home / ".zshenv"]
+    if not IS_MACOS and os.path.basename(os.environ.get("SHELL", "")) in {"bash", "sh"}:
+        targets.append(home / ".bashrc")
+        login = home / ".bash_profile" if (home / ".bash_profile").exists() else home / ".profile"
+        targets.append(login)
+    return list(dict.fromkeys(targets))
+
+
+def install_shell_proxy_hook() -> list[Path]:
+    """Install a zsh (and Linux bash) startup hook so Codex shells inherit the system proxy."""
+    helper = Path(__file__).resolve().parent / "system_proxy.py"
+    script_path = shell_proxy_script()
+    executable = str(Path(sys.executable).absolute())
+    atomic_write(script_path, render_shell_proxy_script(executable, helper), 0o600)
+    quoted = shlex.quote(str(script_path))
+    block = f"{SHELL_HOOK_START}\n[ -r {quoted} ] && . {quoted}\n{SHELL_HOOK_END}"
+    pattern = re.compile(re.escape(SHELL_HOOK_START) + r".*?" + re.escape(SHELL_HOOK_END), re.S)
+    backup_dir = CONFIG / "backups"
+    updated: list[Path] = []
+    for target in _shell_hook_targets(HOME):
+        existing = target.read_text(encoding="utf-8") if target.exists() else ""
+        if pattern.search(existing):
+            content = pattern.sub(lambda _: block, existing, count=1)
+        else:
+            if existing:
+                backup = backup_dir / f"{target.name}.before-bridge"
+                if not backup.exists():
+                    atomic_write(backup, existing)
+                content = existing.rstrip("\n") + "\n\n" + block + "\n"
+            else:
+                content = block + "\n"
+        mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
+        atomic_write(target, content, mode)
+        updated.append(target)
+    return updated
+
+
+def sync_gateway_service_proxy() -> dict[str, str]:
+    """Keep a proxy block in service.env so old and new launch commands both use the system proxy."""
+    settings = system_proxy.detect_proxy()
+    if not ENV_FILE.exists():
+        return settings
+    existing = ENV_FILE.read_text(encoding="utf-8")
+    pattern = re.compile(re.escape(GATEWAY_PROXY_START) + r".*?" + re.escape(GATEWAY_PROXY_END), re.S)
+    base = pattern.sub("", existing).rstrip("\n")
+    if settings:
+        lines = [GATEWAY_PROXY_START, f"{system_proxy.MANAGED_SERVICE_MARKER}=1"]
+        lines.extend(f"{key}={settings[key]}" for key in system_proxy.PROXY_KEYS if key in settings)
+        lines.append(GATEWAY_PROXY_END)
+        block = "\n".join(lines)
+        content = (base + "\n\n" if base else "") + block + "\n"
+    else:
+        content = base + "\n" if base else ""
+    if content != existing:
+        atomic_write(ENV_FILE, content, 0o600)
+    return settings
 
 
 def launchd_gateway(executable: str) -> dict:
@@ -705,6 +802,8 @@ def setup() -> None:
     launcher = str(gateway_launcher())
     script = str(Path(__file__).resolve())
     usage_server_script = str(Path(__file__).resolve().parent / "usage_server.py")
+    install_shell_proxy_hook()
+    sync_gateway_service_proxy()
     marketplace = install_codex_plugin(executable)
     marketplaces = doc.setdefault("marketplaces", tomlkit.table())
     marketplace_table = tomlkit.table()
@@ -830,6 +929,7 @@ def login() -> None:
 
 
 def start() -> None:
+    sync_gateway_service_proxy()
     start_gateway()
     wait_ready()
     print("Gateway started.")
@@ -841,6 +941,7 @@ def stop() -> None:
 
 
 def restart() -> None:
+    sync_gateway_service_proxy()
     restart_gateway_service()
     wait_ready()
     print("Gateway restarted.")

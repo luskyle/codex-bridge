@@ -235,7 +235,7 @@ class SetupTests(unittest.TestCase):
             deepseek = config / "deepseek.env"
             deepseek.write_text("API_GPT_DEEPSEEK=test-key\n")
             paths = {
-                "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
+                "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
                 "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
                 "DEEPSEEK_ENV": deepseek, "SERVICE_FILE": units / "copilot-chatgpt.service",
                 "SYNC_SERVICE": units / "copilot-chatgpt-sync.service",
@@ -288,7 +288,7 @@ class SetupTests(unittest.TestCase):
             deepseek = config / "deepseek.env"
             deepseek.write_text("API_GPT_DEEPSEEK=\n")
             paths = {
-                "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
+                "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
                 "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
                 "DEEPSEEK_ENV": deepseek, "SERVICE_FILE": units / "copilot-chatgpt.service",
                 "SYNC_SERVICE": units / "copilot-chatgpt-sync.service",
@@ -328,7 +328,7 @@ class SetupTests(unittest.TestCase):
             sync_plist = agents / f"{bridge.SYNC_LABEL}.plist"
             usage_plist = agents / f"{bridge.USAGE_LABEL}.plist"
             paths = {
-                "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
+                "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
                 "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
                 "DEEPSEEK_ENV": deepseek, "LAUNCH_GATEWAY": gateway_plist,
                 "LAUNCH_SYNC": sync_plist, "LAUNCH_USAGE": usage_plist, "LOG_DIR": logs,
@@ -388,11 +388,12 @@ class CodexShellProxyTests(unittest.TestCase):
             }
             with patch.object(bridge, "CONFIG", config):
                 managed = bridge.sync_codex_shell_proxy(doc, first)
-                self.assertEqual(managed, first)
+                self.assertEqual(managed, {**first, bridge.SHELL_PROXY_MARKER: "1"})
                 policy = doc["shell_environment_policy"]
                 self.assertEqual(policy["inherit"], "core")
                 self.assertEqual(policy["set"]["MY_VAR"], "1")
                 self.assertEqual(policy["set"]["http_proxy"], "http://127.0.0.1:7897")
+                self.assertEqual(policy["set"][bridge.SHELL_PROXY_MARKER], "1")
                 self.assertTrue((config / "codex-proxy-env.json").exists())
 
                 updated = {"http_proxy": "http://127.0.0.1:7899", "no_proxy": "127.0.0.1,localhost"}
@@ -417,7 +418,10 @@ class CodexShellProxyTests(unittest.TestCase):
             }
             with patch.object(bridge, "CONFIG", config):
                 managed = bridge.sync_codex_shell_proxy(doc, detected)
-                self.assertEqual(managed, {"http_proxy": "http://127.0.0.1:7897"})
+                self.assertEqual(
+                    managed,
+                    {"http_proxy": "http://127.0.0.1:7897", bridge.SHELL_PROXY_MARKER: "1"},
+                )
                 self.assertEqual(doc["shell_environment_policy"]["set"]["https_proxy"], "http://custom:8080")
                 bridge.sync_codex_shell_proxy(doc, {})
                 self.assertEqual(doc["shell_environment_policy"]["set"]["https_proxy"], "http://custom:8080")
@@ -427,6 +431,64 @@ class CodexShellProxyTests(unittest.TestCase):
             with patch.object(bridge, "CONFIG", config):
                 self.assertEqual(bridge.sync_codex_shell_proxy(empty, {}), {})
             self.assertNotIn("shell_environment_policy", empty)
+
+
+class ShellHookTests(unittest.TestCase):
+    def test_installs_idempotent_zsh_hook_and_preserves_existing_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            config = root / "config"
+            home.mkdir()
+            zshenv = home / ".zshenv"
+            zshenv.write_text("export EXISTING=1\n")
+            with patch.multiple(bridge, HOME=home, CONFIG=config, IS_MACOS=True):
+                updated = bridge.install_shell_proxy_hook()
+                first = zshenv.read_text()
+                bridge.install_shell_proxy_hook()
+                second = zshenv.read_text()
+            self.assertEqual(updated, [zshenv])
+            self.assertEqual(first, second)
+            self.assertTrue(first.startswith("export EXISTING=1\n"))
+            self.assertEqual(first.count(bridge.SHELL_HOOK_START), 1)
+            self.assertEqual(first.count(bridge.SHELL_HOOK_END), 1)
+            self.assertIn(str(config / "shell-proxy.sh"), first)
+            script = (config / "shell-proxy.sh").read_text()
+            self.assertIn("system_proxy.py", script)
+            self.assertIn("--shell", script)
+            self.assertIn(bridge.SHELL_PROXY_MARKER, script)
+            self.assertTrue((config / "backups/.zshenv.before-bridge").exists())
+
+    def test_gateway_service_env_block_is_updated_and_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "service.env"
+            env_file.write_text("LITELLM_MASTER_KEY=test-key\n")
+            first = {
+                "http_proxy": "http://127.0.0.1:7897",
+                "https_proxy": "http://127.0.0.1:7897",
+                "no_proxy": "127.0.0.1,localhost",
+            }
+            second = {"http_proxy": "http://127.0.0.1:7899", "no_proxy": "127.0.0.1,localhost"}
+            with patch.object(bridge, "ENV_FILE", env_file):
+                with patch.object(bridge.system_proxy, "detect_proxy", return_value=first):
+                    bridge.sync_gateway_service_proxy()
+                content = env_file.read_text()
+                self.assertIn("LITELLM_MASTER_KEY=test-key", content)
+                self.assertIn(bridge.GATEWAY_PROXY_START, content)
+                self.assertIn(f"{bridge.system_proxy.MANAGED_SERVICE_MARKER}=1", content)
+                self.assertIn("http_proxy=http://127.0.0.1:7897", content)
+                self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+
+                with patch.object(bridge.system_proxy, "detect_proxy", return_value=second):
+                    bridge.sync_gateway_service_proxy()
+                content = env_file.read_text()
+                self.assertEqual(content.count(bridge.GATEWAY_PROXY_START), 1)
+                self.assertIn("http_proxy=http://127.0.0.1:7899", content)
+                self.assertNotIn("https_proxy=", content)
+
+                with patch.object(bridge.system_proxy, "detect_proxy", return_value={}):
+                    bridge.sync_gateway_service_proxy()
+                self.assertEqual(env_file.read_text(), "LITELLM_MASTER_KEY=test-key\n")
 
 
 if __name__ == "__main__":

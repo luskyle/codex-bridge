@@ -266,6 +266,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(doc["tui"]["status_line_provider"]["tool"], "usage_status")
             self.assertEqual(deepseek.read_text(), "API_GPT_DEEPSEEK=test-key\n")
             self.assertIn("EnvironmentFile=%h/.config/copilot-chatgpt/service.env", paths["SERVICE_FILE"].read_text())
+            self.assertIn("gateway_launcher.py", paths["SERVICE_FILE"].read_text())
             self.assertIn("usage_server.py", paths["USAGE_SERVICE"].read_text())
             self.assertTrue((codex / "backup-copilot-chatgpt/config-before-bridge.toml").exists())
 
@@ -350,6 +351,7 @@ class SetupTests(unittest.TestCase):
             command = gateway["ProgramArguments"][2]
             self.assertIn(str(env), command)
             self.assertIn(str(deepseek), command)
+            self.assertIn("gateway_launcher.py", command)
             self.assertIn("--port 41437", command)
             self.assertEqual(sync["Label"], bridge.SYNC_LABEL)
             self.assertEqual(sync["StartInterval"], 300)
@@ -369,6 +371,62 @@ class SetupTests(unittest.TestCase):
             doc = bridge.tomlkit.parse((codex / "config.toml").read_text())
             self.assertEqual(doc["model_provider"], "local_router")
             self.assertTrue((codex / "backup-copilot-chatgpt/config-before-bridge.toml").exists())
+
+
+class CodexShellProxyTests(unittest.TestCase):
+    def test_writes_updates_and_removes_managed_shell_proxy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            doc = bridge.tomlkit.parse(
+                '[shell_environment_policy]\ninherit = "core"\n'
+                '[shell_environment_policy.set]\nMY_VAR = "1"\n'
+            )
+            first = {
+                "http_proxy": "http://127.0.0.1:7897",
+                "https_proxy": "http://127.0.0.1:7897",
+                "no_proxy": "127.0.0.1,localhost",
+            }
+            with patch.object(bridge, "CONFIG", config):
+                managed = bridge.sync_codex_shell_proxy(doc, first)
+                self.assertEqual(managed, first)
+                policy = doc["shell_environment_policy"]
+                self.assertEqual(policy["inherit"], "core")
+                self.assertEqual(policy["set"]["MY_VAR"], "1")
+                self.assertEqual(policy["set"]["http_proxy"], "http://127.0.0.1:7897")
+                self.assertTrue((config / "codex-proxy-env.json").exists())
+
+                updated = {"http_proxy": "http://127.0.0.1:7899", "no_proxy": "127.0.0.1,localhost"}
+                bridge.sync_codex_shell_proxy(doc, updated)
+                policy = doc["shell_environment_policy"]
+                self.assertEqual(policy["set"]["http_proxy"], "http://127.0.0.1:7899")
+                self.assertNotIn("https_proxy", policy["set"])
+
+                bridge.sync_codex_shell_proxy(doc, {})
+                policy = doc["shell_environment_policy"]
+                self.assertEqual(dict(policy["set"]), {"MY_VAR": "1"})
+                self.assertEqual(policy["inherit"], "core")
+                self.assertFalse((config / "codex-proxy-env.json").exists())
+
+    def test_preserves_user_proxy_override_and_removes_empty_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            doc = bridge.tomlkit.parse('[shell_environment_policy.set]\nhttps_proxy = "http://custom:8080"\n')
+            detected = {
+                "http_proxy": "http://127.0.0.1:7897",
+                "https_proxy": "http://127.0.0.1:7897",
+            }
+            with patch.object(bridge, "CONFIG", config):
+                managed = bridge.sync_codex_shell_proxy(doc, detected)
+                self.assertEqual(managed, {"http_proxy": "http://127.0.0.1:7897"})
+                self.assertEqual(doc["shell_environment_policy"]["set"]["https_proxy"], "http://custom:8080")
+                bridge.sync_codex_shell_proxy(doc, {})
+                self.assertEqual(doc["shell_environment_policy"]["set"]["https_proxy"], "http://custom:8080")
+                self.assertNotIn("http_proxy", doc["shell_environment_policy"]["set"])
+
+            empty = bridge.tomlkit.parse('model = "deepseek-flash"\n')
+            with patch.object(bridge, "CONFIG", config):
+                self.assertEqual(bridge.sync_codex_shell_proxy(empty, {}), {})
+            self.assertNotIn("shell_environment_policy", empty)
 
 
 if __name__ == "__main__":

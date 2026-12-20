@@ -21,6 +21,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import system_proxy
+
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 os.environ["LITELLM_TELEMETRY"] = "False"
 
@@ -84,6 +86,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch_models() -> list[dict]:
+    system_proxy.apply_to_environ()
     token = TOKEN_FILE.read_text(encoding="utf-8").strip()
     if not token:
         raise ValueError("The GitHub Copilot token file is empty; run login.")
@@ -460,12 +463,78 @@ def shell_command(argv: list[str]) -> str:
     return " ".join(shlex.quote(arg) for arg in argv)
 
 
+def gateway_launcher() -> Path:
+    return Path(__file__).resolve().parent / "gateway_launcher.py"
+
+
+def read_managed_shell_proxy() -> dict[str, str]:
+    try:
+        data = json.loads((CONFIG / "codex-proxy-env.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        key: value
+        for key, value in data.items()
+        if key in system_proxy.PROXY_KEYS and isinstance(value, str)
+    }
+
+
+def sync_codex_shell_proxy(doc, detected: dict[str, str]) -> dict[str, str]:
+    """Expose the system proxy to shells spawned by Codex without clobbering user overrides."""
+    previous = read_managed_shell_proxy()
+    policy = doc.get("shell_environment_policy")
+    if policy is None:
+        if not detected and not previous:
+            return {}
+        policy = tomlkit.table()
+        doc["shell_environment_policy"] = policy
+    if not hasattr(policy, "get"):
+        raise ValueError("Invalid [shell_environment_policy] in Codex config.")
+    env_table = policy.get("set")
+    if env_table is None:
+        if not detected and not previous:
+            return {}
+        env_table = tomlkit.table()
+        policy["set"] = env_table
+    if not hasattr(env_table, "get"):
+        raise ValueError("Invalid [shell_environment_policy.set] in Codex config.")
+
+    managed: dict[str, str] = {}
+    for key in system_proxy.PROXY_KEYS:
+        existing = env_table.get(key)
+        current = str(existing) if existing is not None else None
+        previous_value = previous.get(key)
+        other_case = any(str(name) != key and str(name).lower() == key for name in env_table)
+        if key in detected and not other_case:
+            if current is None or current == previous_value or current == detected[key]:
+                env_table[key] = detected[key]
+                managed[key] = detected[key]
+        elif current is not None and previous_value is not None and current == previous_value:
+            del env_table[key]
+
+    if len(env_table) == 0:
+        del policy["set"]
+    if len(policy) == 0:
+        del doc["shell_environment_policy"]
+    state_file = CONFIG / "codex-proxy-env.json"
+    if managed:
+        atomic_write(state_file, json.dumps(managed, ensure_ascii=False, indent=2) + "\n")
+    else:
+        state_file.unlink(missing_ok=True)
+    return managed
+
+
 def launchd_gateway(executable: str) -> dict:
-    gateway = str(Path(executable).parent / "litellm")
+    gateway_args = [
+        executable, str(gateway_launcher()),
+        "--config", str(CONFIG_FILE), "--host", "127.0.0.1", "--port", str(PORT),
+    ]
     command = (
         f"set -a; . {shlex.quote(str(ENV_FILE))}; . {shlex.quote(str(DEEPSEEK_ENV))}; set +a; "
         f"export GITHUB_COPILOT_TOKEN_DIR={shlex.quote(str(TOKEN_FILE.parent))}; "
-        f"exec {shell_command([gateway, '--config', str(CONFIG_FILE), '--host', '127.0.0.1', '--port', str(PORT)])}"
+        f"exec {shell_command(gateway_args)}"
     )
     return {
         "Label": GATEWAY_LABEL,
@@ -630,9 +699,10 @@ def setup() -> None:
     features = doc.setdefault("features", tomlkit.table())
     features["respect_system_proxy"] = True
     features["enable_mcp_apps"] = True
+    sync_codex_shell_proxy(doc, system_proxy.detect_proxy())
     doc["suppress_unstable_features_warning"] = True
     executable = str(Path(sys.executable).absolute())
-    gateway = str(Path(executable).parent / "litellm")
+    launcher = str(gateway_launcher())
     script = str(Path(__file__).resolve())
     usage_server_script = str(Path(__file__).resolve().parent / "usage_server.py")
     marketplace = install_codex_plugin(executable)
@@ -668,7 +738,7 @@ Type=simple
 EnvironmentFile=%h/.config/copilot-chatgpt/service.env
 EnvironmentFile=%h/.config/copilot-chatgpt/deepseek.env
 Environment=GITHUB_COPILOT_TOKEN_DIR={quoted(str(TOKEN_FILE.parent))}
-ExecStart={quoted(gateway)} --config {quoted(str(CONFIG_FILE))} --host 127.0.0.1 --port {PORT}
+ExecStart={quoted(executable)} {quoted(launcher)} --config {quoted(str(CONFIG_FILE))} --host 127.0.0.1 --port {PORT}
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -744,6 +814,7 @@ WantedBy=timers.target
 
 
 def login() -> None:
+    system_proxy.apply_to_environ()
     TOKEN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(TOKEN_FILE.parent, 0o700)
     os.environ["GITHUB_COPILOT_TOKEN_DIR"] = str(TOKEN_FILE.parent)

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 import bridge
+import system_proxy
 import usage
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -157,7 +158,7 @@ class CommandWorker(QThread):
 
     def run(self) -> None:
         try:
-            env = dict(os.environ)
+            env = system_proxy.enriched_environ(os.environ)
             env["PYTHONUNBUFFERED"] = "1"
             process = subprocess.Popen(
                 [sys.executable, "-u", str(BRIDGE_SCRIPT), *self.args],

@@ -11,6 +11,8 @@ import time
 import urllib.request
 from pathlib import Path
 
+import system_proxy
+
 HOME = Path.home()
 CONFIG = HOME / ".config" / "copilot-chatgpt"
 DEEPSEEK_ENV = CONFIG / "deepseek.env"
@@ -114,6 +116,17 @@ def _cached_section(name: str, fetcher, ttl: int, error_ttl: int = ERROR_TTL) ->
         return data
 
 
+def _open(request: urllib.request.Request):
+    settings = system_proxy.apply_to_environ()
+    proxies: dict[str, str] = {}
+    for scheme in ("http", "https"):
+        value = settings.get(scheme + "_proxy") or settings.get("all_proxy")
+        if value:
+            proxies[scheme] = value
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
+    return opener.open(request, timeout=HTTP_TIMEOUT)
+
+
 def _fetch_deepseek_balance() -> dict:
     key = read_deepseek_key()
     if not key or key == "sk-pending-deepseek-api-key":
@@ -122,7 +135,7 @@ def _fetch_deepseek_balance() -> dict:
         DEEPSEEK_URL,
         headers={"Authorization": "Bearer " + key, "Accept": "application/json"},
     )
-    with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+    with _open(request) as response:
         data = json.load(response)
     infos = data.get("balance_infos") or []
     info = next(
@@ -175,7 +188,7 @@ def _fetch_copilot_quota() -> dict:
         "user-agent": "GithubCopilot/1.155.0",
     }
     request = urllib.request.Request(COPILOT_USER_URL, headers=headers)
-    with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+    with _open(request) as response:
         data = json.load(response)
     snapshots = data.get("quota_snapshots") or {}
     premium = _parse_snapshot(snapshots.get("premium_interactions")) or {}

@@ -131,6 +131,21 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(tool["_meta"]["ui"]["resourceUri"], usage_mcp.DASHBOARD_URI)
         self.assertEqual(tool["_meta"]["openai/ui"]["entrypoints"][0]["type"], "statusline")
 
+    def test_usage_requests_use_current_system_proxy(self):
+        request = usage.urllib.request.Request(usage.DEEPSEEK_URL)
+        settings = {
+            "http_proxy": "http://127.0.0.1:7897",
+            "https_proxy": "http://127.0.0.1:7897",
+            "no_proxy": "127.0.0.1,localhost,::1",
+        }
+        with patch.object(usage.system_proxy, "apply_to_environ", return_value=settings) as apply, \
+             patch.object(usage.urllib.request, "ProxyHandler") as proxy_handler, \
+             patch.object(usage.urllib.request, "build_opener") as build_opener:
+            usage._open(request)
+        apply.assert_called_once_with()
+        proxy_handler.assert_called_once_with({"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"})
+        build_opener.return_value.open.assert_called_once_with(request, timeout=usage.HTTP_TIMEOUT)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -351,6 +351,73 @@ class SetupTests(unittest.TestCase):
                 bridge.setup()
             self.assertEqual(deepseek.read_text(), "API_GPT_DEEPSEEK=sk-new-key\n")
 
+    def test_setup_bootstraps_missing_codex_config_and_catalog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            codex = root / ".codex"
+            config = root / ".config/copilot-chatgpt"
+            units = root / ".config/systemd/user"
+            (config / "github-token").mkdir(parents=True)
+            token = config / "github-token/access-token"
+            token.write_text("test-token")
+            env = config / "service.env"
+            env.write_text("LITELLM_MASTER_KEY=test-key\n")
+            deepseek = config / "deepseek.env"
+            deepseek.write_text("API_GPT_DEEPSEEK=test-key\n")
+            catalog = codex / "models.json"
+            paths = {
+                "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
+                "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
+                "DEEPSEEK_ENV": deepseek, "SERVICE_FILE": units / "copilot-chatgpt.service",
+                "SYNC_SERVICE": units / "copilot-chatgpt-sync.service",
+                "TIMER_FILE": units / "copilot-chatgpt-sync.timer",
+                "USAGE_SERVICE": units / "copilot-chatgpt-usage.service",
+            }
+            with patch.multiple(bridge, IS_MACOS=False, **paths), \
+                 patch.object(bridge, "client_busy", return_value=False), \
+                 patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(bridge, "sync", return_value=True), \
+                 patch.object(bridge, "systemctl"), \
+                 patch.object(bridge, "wait_ready"), \
+                 patch.object(bridge.subprocess, "run", return_value=Mock(returncode=0, stderr="")):
+                bridge.setup()
+            doc = bridge.tomlkit.parse((codex / "config.toml").read_text())
+            self.assertEqual(doc["model_provider"], "local_router")
+            self.assertEqual(doc["model"], "deepseek-flash")
+            self.assertEqual(doc["model_catalog_json"], str(catalog))
+            entries = {item["slug"]: item for item in json.loads(catalog.read_text())["models"]}
+            self.assertEqual(set(entries), {"deepseek-flash", "deepseek-v4-pro"})
+            self.assertEqual(entries["deepseek-flash"]["context_window"], 1048576)
+            self.assertEqual(entries["deepseek-flash"]["default_reasoning_level"], "high")
+            self.assertEqual(entries["deepseek-flash"]["shell_type"], "shell_command")
+            self.assertEqual(entries["deepseek-v4-pro"]["input_modalities"], ["text"])
+
+    def test_ensure_codex_catalog_adds_only_missing_deepseek_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog = Path(directory) / "models.json"
+            catalog.write_text(json.dumps({
+                "models": [
+                    {"slug": "custom", "display_name": "Custom"},
+                    {"slug": "deepseek-flash", "display_name": "Keep Me"},
+                ]
+            }))
+            with patch.object(bridge, "CATALOG_FILE", catalog):
+                bridge.ensure_codex_catalog()
+            entries = {item["slug"]: item for item in json.loads(catalog.read_text())["models"]}
+            self.assertEqual(entries["custom"], {"slug": "custom", "display_name": "Custom"})
+            self.assertEqual(entries["deepseek-flash"], {"slug": "deepseek-flash", "display_name": "Keep Me"})
+            self.assertIn("deepseek-v4-pro", entries)
+            self.assertEqual(entries["deepseek-v4-pro"]["display_name"], "DeepSeek-V4-Pro")
+
+    def test_ensure_codex_catalog_rejects_invalid_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog = Path(directory) / "models.json"
+            catalog.write_text("{not json")
+            with patch.object(bridge, "CATALOG_FILE", catalog):
+                with self.assertRaises(RuntimeError):
+                    bridge.ensure_codex_catalog()
+            self.assertEqual(catalog.read_text(), "{not json")
+
     def test_macos_setup_writes_launch_agents_and_bootstraps(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

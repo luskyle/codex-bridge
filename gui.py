@@ -313,7 +313,7 @@ class MainWindow(QMainWindow):
         self.stop_btn = QPushButton("停止网关")
         self.restart_btn = QPushButton("重启网关")
         self.sync_btn = QPushButton("立即同步 Copilot 模型")
-        self.setup_btn = QPushButton("初始化 / 修复 Codex 配置")
+        self.setup_btn = QPushButton("一键配置 Bridge 与 Codex")
         self.login_btn = QPushButton("GitHub Copilot 登录")
         buttons = (
             (self.start_btn, 0, 0),
@@ -458,7 +458,7 @@ class MainWindow(QMainWindow):
                 detail += f" · {status.gateway_models} 个模型"
             self.card_gateway.set_state("运行中", detail, "ok")
         elif not installed:
-            self.card_gateway.set_state("未安装", "点击“初始化 / 修复 Codex 配置”", "warn")
+            self.card_gateway.set_state("未安装", "点击“一键配置 Bridge 与 Codex”", "warn")
         else:
             self.card_gateway.set_state("已停止", f"127.0.0.1:{bridge.PORT} · 点击“启动网关”", "warn")
 
@@ -478,7 +478,7 @@ class MainWindow(QMainWindow):
             copilot = len(visible) - deepseek
             self.card_catalog.set_state(f"{len(visible)} 个模型", f"DeepSeek {deepseek} · Copilot {copilot}", "ok")
         else:
-            self.card_catalog.set_state("缺失", "请初始化 Codex 配置", "bad")
+            self.card_catalog.set_state("缺失", "点击“一键配置 Bridge 与 Codex”", "bad")
 
         if status.deepseek_key_ok:
             self.key_input.setPlaceholderText("已配置（留空保持不变）")
@@ -657,19 +657,26 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(
                 self,
                 "缺少 DeepSeek API Key",
-                "请先在下方填写并保存 DeepSeek API key，再初始化 Codex 配置。",
+                "请先在下方填写并保存 DeepSeek API key，再一键配置。",
             )
             self.key_input.setFocus()
             return
+        if not self.status.token_ok:
+            QMessageBox.warning(
+                self,
+                "未授权 GitHub Copilot",
+                "请先点击“GitHub Copilot 登录”完成授权，再一键配置 Bridge 与 Codex。",
+            )
+            return
         answer = QMessageBox.question(
             self,
-            "初始化 / 修复 Codex 配置",
-            "此操作会更新 ~/.codex/config.toml 和模型目录，并重新安装后台服务。\n\n"
+            "一键配置 Bridge 与 Codex",
+            "此操作会自动创建或修复 ~/.codex/config.toml 和模型目录，并重新安装后台服务。\n\n"
             "请先完全退出 ChatGPT/Codex 客户端（macOS 按 ⌘Q），然后点击“是”继续。",
         )
         if answer != QMessageBox.Yes:
             return
-        self.run_action(["setup"], "初始化 / 修复 Codex 配置")
+        self.run_action(["setup"], "一键配置 Bridge 与 Codex")
 
     def save_key(self) -> None:
         key = self.key_input.text().strip()

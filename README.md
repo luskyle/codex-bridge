@@ -26,7 +26,7 @@ Codex 启动时读取模型目录。为避免中断对话，同步在检测到 C
 
 目前支持 **Linux（systemd 用户服务）和 macOS（launchd LaunchAgent），Python 3.10–3.15**。需要可用的 GitHub Copilot 账号、DeepSeek API key、可访问 GitHub 和 DeepSeek 的网络，以及支持 `model_catalog_json` 的 Codex 客户端。已测试 Codex `0.178.0-alpha.5`；DeepSeek 官方配置要求 Codex 0.164 或更新版。
 
-1. 先按 [DeepSeek 官方 Codex 接入指南](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/codex/)配置 DeepSeek。确认 `~/.codex/config.toml` 和包含 `deepseek-flash`、`deepseek-v4-pro` 的 `~/.codex/models.json` 已生成。官方目录包含 DeepSeek 的模型指令和能力设置，本项目不会将其复制进仓库。
+1. 可选：按 [DeepSeek 官方 Codex 接入指南](https://api-docs.deepseek.com/zh-cn/quick_start/agent_integrations/codex/)配置 DeepSeek，以获得官方的 DeepSeek 模型指令和能力设置。未执行此步骤时，本项目的 `setup`（或界面中的“一键配置 Bridge 与 Codex”按钮）会自动创建 `~/.codex/config.toml`，并在 `~/.codex/models.json` 中补充 `deepseek-flash`、`deepseek-v4-pro` 的内置基础条目；已有目录条目不会被覆盖。
 2. 克隆本仓库，创建虚拟环境并安装依赖：
 
    ```bash
@@ -50,7 +50,7 @@ Codex 启动时读取模型目录。为避免中断对话，同步在检测到 C
    .venv/bin/python bridge.py setup
    ```
 
-   首次运行会隐藏输入 DeepSeek API key；已有本项目配置时会复用私有凭据，不会再次询问。脚本设置本地提供商、配置系统服务（Linux 使用 systemd，macOS 使用 `~/Library/LaunchAgents/` 下的 LaunchAgent）并同步模型，保留其他 Codex 配置项；默认选择 DeepSeek Flash。原始 Codex 配置和模型目录首次备份到 `~/.codex/backup-copilot-chatgpt/`。保留仓库目录及虚拟环境：后台服务依赖其中的脚本和可执行文件。
+   首次运行会隐藏输入 DeepSeek API key；已有本项目配置时会复用私有凭据，不会再次询问。脚本会自动创建或修复 Codex 配置和模型目录、设置本地提供商、配置系统服务（Linux 使用 systemd，macOS 使用 `~/Library/LaunchAgents/` 下的 LaunchAgent）并同步模型，保留其他 Codex 配置项；默认选择 DeepSeek Flash。原始 Codex 配置和模型目录首次备份到 `~/.codex/backup-copilot-chatgpt/`。保留仓库目录及虚拟环境：后台服务依赖其中的脚本和可执行文件。
 
 5. 打开或重启客户端，在模型选择器中选择 `DeepSeek-*` 或 `Copilot ...`。
 
@@ -101,10 +101,10 @@ conda run -n base python install_linux_desktop.py --bridge-python /path/to/venv/
 - 一键启动、停止、重启本地网关；
 - 在界面中安全保存 DeepSeek API key，保存后自动重启网关；
 - 切换 Codex 默认模型（切换后需完全退出并重新打开 ChatGPT/Codex）；
-- 登录或重新授权 GitHub Copilot、立即同步模型、初始化/修复 Codex 配置；
+- 登录或重新授权 GitHub Copilot、立即同步模型、一键配置 Bridge 与 Codex（自动创建/修复 `~/.codex/config.toml`、模型目录和后台服务）；
 - 打开用量面板、配置目录、日志目录和 Codex 目录。
 
-同步模型和初始化/修复配置仍然需要先完全退出 ChatGPT/Codex 客户端；若检测到客户端正在运行，界面会提示更新已推迟。
+同步模型和一键配置仍然需要先完全退出 ChatGPT/Codex 客户端；若检测到客户端正在运行，界面会提示更新已推迟。
 
 ## 用量与 Token 速度
 

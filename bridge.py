@@ -60,6 +60,26 @@ TOOL_CALL_REPAIR_MODULE = "tool_call_repair.py"
 TOOL_CALL_REPAIR_CALLBACK = "tool_call_repair.proxy_handler_instance"
 MODEL_URL = "https://api.githubcopilot.com/models"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_REASONING_EFFORTS = ["low", "high", "max"]
+DEEPSEEK_MODELS = {
+    "deepseek-flash": {
+        "display_name": "DeepSeek-Flash",
+        "description": "Latest frontier agentic coding model with image input.",
+        "context_window": 1048576,
+        "supports_vision": True,
+        "supports_search_tool": True,
+        "priority": 1,
+    },
+    "deepseek-v4-pro": {
+        "display_name": "DeepSeek-V4-Pro",
+        "description": "Most capable frontier agentic coding model.",
+        "context_window": 1048576,
+        "supports_vision": False,
+        "supports_search_tool": False,
+        "priority": 2,
+    },
+}
 CODEX_INCOMPATIBLE = {
     "grok-4.7": "rejects tool formats sent by Codex 0.178.0-alpha.5",
 }
@@ -196,6 +216,76 @@ def catalog_entry(model: dict, priority: int) -> dict:
         client_version="0.164.0",
     )
     return entry.model_dump(mode="json", exclude_none=True)
+
+
+def deepseek_catalog_entry(slug: str) -> dict:
+    from litellm.proxy.common_utils.codex_model_catalog import codex_base_instructions
+    from litellm.proxy.common_utils.codex_model_translation import CodexCapabilities, codex_fallback_entry
+
+    spec = DEEPSEEK_MODELS[slug]
+    capabilities = CodexCapabilities(
+        context_window=spec["context_window"],
+        supports_vision=spec["supports_vision"],
+        supports_function_calling=True,
+        supports_parallel_function_calling=True,
+        supports_reasoning=True,
+    )
+    entry = codex_fallback_entry(
+        slug=slug,
+        display_name=spec["display_name"],
+        priority=spec["priority"],
+        capabilities=capabilities,
+        instructions=codex_base_instructions(),
+        reasoning_efforts=DEEPSEEK_REASONING_EFFORTS,
+        client_version="0.164.0",
+    ).model_dump(mode="json", exclude_none=True)
+    entry.update(
+        {
+            "description": spec["description"],
+            "default_reasoning_level": "high",
+            "shell_type": "shell_command",
+            "max_context_window": spec["context_window"],
+            "effective_context_window_percent": 95,
+            "minimal_client_version": "0.164.0",
+            "supports_search_tool": spec["supports_search_tool"],
+            "supports_image_detail_original": spec["supports_vision"],
+            "web_search_tool_type": "text",
+            "support_verbosity": True,
+            "default_verbosity": "low",
+            "default_reasoning_summary": "none",
+            "reasoning_summary_format": "experimental",
+        }
+    )
+    return entry
+
+
+def ensure_codex_catalog() -> None:
+    existing_text: str | None = None
+    catalog: dict
+    if CATALOG_FILE.exists():
+        existing_text = CATALOG_FILE.read_text(encoding="utf-8")
+        try:
+            catalog = json.loads(existing_text)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"Codex 模型目录不是有效的 JSON：{CATALOG_FILE}") from error
+        if not isinstance(catalog, dict) or not isinstance(catalog.get("models"), list):
+            raise RuntimeError(f"Codex 模型目录格式无效：{CATALOG_FILE}")
+    else:
+        catalog = {"models": []}
+    entries = catalog["models"]
+    if not all(isinstance(item, dict) for item in entries):
+        raise RuntimeError(f"Codex 模型目录包含无效条目：{CATALOG_FILE}")
+    present = {item.get("slug") for item in entries}
+    missing = [slug for slug in DEEPSEEK_MODELS if slug not in present]
+    if not missing and existing_text is not None:
+        return
+    for slug in missing:
+        entries.append(deepseek_catalog_entry(slug))
+    text = json.dumps(catalog, ensure_ascii=False, indent=2) + "\n"
+    if text != existing_text:
+        CATALOG_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_write(CATALOG_FILE, text)
+        print(f"Added DeepSeek models to Codex catalog: {CATALOG_FILE}")
 
 
 def merge(config: dict, catalog: dict, state: dict, models: list[dict]) -> tuple[dict, dict, dict]:
@@ -780,18 +870,23 @@ def load_services() -> None:
 def setup() -> None:
     if client_busy():
         raise RuntimeError("Close ChatGPT/Codex and finish gateway requests before setup.")
-    if not CATALOG_FILE.exists() or not (CODEX / "config.toml").exists():
-        raise RuntimeError("First configure DeepSeek with its official Codex setup instructions.")
-    catalog = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
-    if not {"deepseek-flash", "deepseek-v4-pro"} <= {m.get("slug") for m in catalog.get("models", [])}:
-        raise RuntimeError("The DeepSeek model catalog is missing; complete the official setup first.")
+    if not TOKEN_FILE.exists():
+        raise RuntimeError("Run 'python bridge.py login' to authorize GitHub Copilot first.")
+    CODEX.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config_path = CODEX / "config.toml"
+    original = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+    backup = CODEX / "backup-copilot-chatgpt"
+    backup.mkdir(mode=0o700, exist_ok=True)
+    if config_path.exists() and not (backup / "config-before-bridge.toml").exists():
+        atomic_write(backup / "config-before-bridge.toml", original)
+    if CATALOG_FILE.exists() and not (backup / "models-before-bridge.json").exists():
+        atomic_write(backup / "models-before-bridge.json", CATALOG_FILE.read_text(encoding="utf-8"))
+    ensure_codex_catalog()
     CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(CONFIG, 0o700)
     atomic_write(tool_call_repair_file(), tool_call_repair_source().read_text(encoding="utf-8"))
     TOKEN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(TOKEN_FILE.parent, 0o700)
-    if not TOKEN_FILE.exists():
-        raise RuntimeError("Run 'python bridge.py login' to authorize GitHub Copilot first.")
     os.chmod(TOKEN_FILE, 0o600)
     eligible_models(fetch_models())
     if not ENV_FILE.exists():
@@ -812,20 +907,12 @@ def setup() -> None:
         os.chmod(path, 0o600)
     if not CONFIG_FILE.exists():
         routes = []
-        for slug in ("deepseek-flash", "deepseek-v4-pro"):
-            routes.append({"model_name": slug, "litellm_params": {"model": "openai/" + slug, "api_base": "https://api.deepseek.com", "api_key": "os.environ/API_GPT_DEEPSEEK"}, "model_info": {"mode": "responses", "supported_endpoints": ["/v1/responses"]}})
+        for slug in DEEPSEEK_MODELS:
+            routes.append({"model_name": slug, "litellm_params": {"model": "openai/" + slug, "api_base": DEEPSEEK_BASE_URL, "api_key": "os.environ/API_GPT_DEEPSEEK"}, "model_info": {"mode": "responses", "supported_endpoints": ["/v1/responses"]}})
         atomic_write(CONFIG_FILE, yaml.safe_dump({"model_list": routes, "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"}, "litellm_settings": {"telemetry": False, "callbacks": [TOOL_CALL_REPAIR_CALLBACK]}}, sort_keys=False))
-    config_path = CODEX / "config.toml"
-    original = config_path.read_text(encoding="utf-8")
-    backup = CODEX / "backup-copilot-chatgpt"
-    backup.mkdir(mode=0o700, exist_ok=True)
-    if not (backup / "config-before-bridge.toml").exists():
-        atomic_write(backup / "config-before-bridge.toml", original)
-    if not (backup / "models-before-bridge.json").exists():
-        atomic_write(backup / "models-before-bridge.json", CATALOG_FILE.read_text(encoding="utf-8"))
     doc = tomlkit.parse(original)
     doc["model_provider"] = "local_router"
-    if doc.get("model") not in {"deepseek-flash", "deepseek-v4-pro"}:
+    if doc.get("model") not in DEEPSEEK_MODELS:
         doc["model"] = "deepseek-flash"
     doc["model_catalog_json"] = str(CATALOG_FILE)
     features = doc.setdefault("features", tomlkit.table())

@@ -29,9 +29,6 @@ os.environ["LITELLM_TELEMETRY"] = "False"
 
 import tomlkit
 import yaml
-from litellm.llms.github_copilot.common_utils import get_copilot_default_headers
-from litellm.proxy.common_utils.codex_model_catalog import codex_base_instructions
-from litellm.proxy.common_utils.codex_model_translation import CodexCapabilities, codex_fallback_entry
 
 IS_MACOS = sys.platform == "darwin"
 HOME = Path.home()
@@ -59,6 +56,8 @@ USAGE_PORT = 41438
 PLUGIN_NAME = "copilot-usage"
 PLUGIN_MARKETPLACE = "codex-copilot-deepseek"
 PLUGIN_VERSION = "1.0.0"
+TOOL_CALL_REPAIR_MODULE = "tool_call_repair.py"
+TOOL_CALL_REPAIR_CALLBACK = "tool_call_repair.proxy_handler_instance"
 MODEL_URL = "https://api.githubcopilot.com/models"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 CODEX_INCOMPATIBLE = {
@@ -92,6 +91,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch_models() -> list[dict]:
+    from litellm.llms.github_copilot.common_utils import get_copilot_default_headers
+
     system_proxy.apply_to_environ()
     token = TOKEN_FILE.read_text(encoding="utf-8").strip()
     if not token:
@@ -173,6 +174,9 @@ def deployment(model: dict) -> dict:
 
 
 def catalog_entry(model: dict, priority: int) -> dict:
+    from litellm.proxy.common_utils.codex_model_catalog import codex_base_instructions
+    from litellm.proxy.common_utils.codex_model_translation import CodexCapabilities, codex_fallback_entry
+
     supports = model["capabilities"]["supports"]
     limits = model["capabilities"]["limits"]
     capabilities = CodexCapabilities(
@@ -242,6 +246,34 @@ def merge(config: dict, catalog: dict, state: dict, models: list[dict]) -> tuple
     if not current:
         raise ValueError("No Copilot models could be added without name conflicts.")
     return config, catalog, {"models": sorted(managed)}
+
+
+def tool_call_repair_source() -> Path:
+    return Path(__file__).resolve().with_name(TOOL_CALL_REPAIR_MODULE)
+
+
+def tool_call_repair_file() -> Path:
+    return CONFIG_FILE.parent / TOOL_CALL_REPAIR_MODULE
+
+
+def enable_tool_call_repair(config: dict) -> None:
+    settings = config.get("litellm_settings")
+    if settings is None:
+        settings = {}
+        config["litellm_settings"] = settings
+    if not isinstance(settings, dict):
+        raise ValueError("Invalid [litellm_settings] in gateway config.")
+    callbacks = settings.get("callbacks")
+    if callbacks is None:
+        settings["callbacks"] = [TOOL_CALL_REPAIR_CALLBACK]
+    elif isinstance(callbacks, str):
+        if callbacks != TOOL_CALL_REPAIR_CALLBACK:
+            settings["callbacks"] = [callbacks, TOOL_CALL_REPAIR_CALLBACK]
+    elif isinstance(callbacks, list):
+        if TOOL_CALL_REPAIR_CALLBACK not in callbacks:
+            callbacks.append(TOOL_CALL_REPAIR_CALLBACK)
+    else:
+        raise ValueError("Invalid litellm_settings.callbacks in gateway config.")
 
 
 def linux_client_busy() -> bool:
@@ -416,8 +448,10 @@ def sync_locked() -> bool:
     catalog = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
     config, catalog, state = merge(config, catalog, state, models)
+    enable_tool_call_repair(config)
     outputs = {
         CONFIG_FILE: yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
+        tool_call_repair_file(): tool_call_repair_source().read_text(encoding="utf-8"),
         CATALOG_FILE: json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
         STATE_FILE: json.dumps(state, ensure_ascii=False, indent=2) + "\n",
     }
@@ -753,6 +787,7 @@ def setup() -> None:
         raise RuntimeError("The DeepSeek model catalog is missing; complete the official setup first.")
     CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(CONFIG, 0o700)
+    atomic_write(tool_call_repair_file(), tool_call_repair_source().read_text(encoding="utf-8"))
     TOKEN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(TOKEN_FILE.parent, 0o700)
     if not TOKEN_FILE.exists():
@@ -779,7 +814,7 @@ def setup() -> None:
         routes = []
         for slug in ("deepseek-flash", "deepseek-v4-pro"):
             routes.append({"model_name": slug, "litellm_params": {"model": "openai/" + slug, "api_base": "https://api.deepseek.com", "api_key": "os.environ/API_GPT_DEEPSEEK"}, "model_info": {"mode": "responses", "supported_endpoints": ["/v1/responses"]}})
-        atomic_write(CONFIG_FILE, yaml.safe_dump({"model_list": routes, "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"}, "litellm_settings": {"telemetry": False}}, sort_keys=False))
+        atomic_write(CONFIG_FILE, yaml.safe_dump({"model_list": routes, "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"}, "litellm_settings": {"telemetry": False, "callbacks": [TOOL_CALL_REPAIR_CALLBACK]}}, sort_keys=False))
     config_path = CODEX / "config.toml"
     original = config_path.read_text(encoding="utf-8")
     backup = CODEX / "backup-copilot-chatgpt"

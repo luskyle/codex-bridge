@@ -41,6 +41,37 @@ BRIDGE_SCRIPT = PROJECT_DIR / "bridge.py"
 LOGIN_LINE = re.compile(r"Please visit (\S+) and enter code (\S+) to authenticate\.")
 
 
+def _python_has_modules(python: Path, modules: tuple[str, ...]) -> bool:
+    if not python.is_file():
+        return False
+    code = (
+        "import importlib.util, sys\n"
+        f"modules = {list(modules)!r}\n"
+        "sys.exit(0 if all(importlib.util.find_spec(name) for name in modules) else 1)\n"
+    )
+    try:
+        return subprocess.run([str(python), "-c", code], capture_output=True, check=False).returncode == 0
+    except OSError:
+        return False
+
+
+def bridge_python() -> str:
+    candidates: list[Path] = []
+    override = os.environ.get("CODEX_BRIDGE_PYTHON")
+    if override:
+        candidates.append(Path(override).expanduser())
+    candidates.extend([PROJECT_DIR / ".venv" / "bin" / "python", Path(sys.executable)])
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _python_has_modules(candidate, ("litellm", "tomlkit", "yaml")):
+            return str(candidate)
+    return sys.executable
+
+
 @dataclass
 class Status:
     gateway_active: bool
@@ -161,7 +192,7 @@ class CommandWorker(QThread):
             env = system_proxy.enriched_environ(os.environ)
             env["PYTHONUNBUFFERED"] = "1"
             process = subprocess.Popen(
-                [sys.executable, "-u", str(BRIDGE_SCRIPT), *self.args],
+                [bridge_python(), "-u", str(BRIDGE_SCRIPT), *self.args],
                 cwd=str(PROJECT_DIR),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -764,6 +795,7 @@ class MainWindow(QMainWindow):
 
 def main() -> int:
     app = QApplication(sys.argv)
+    QGuiApplication.setDesktopFileName("codex-bridge")
     app.setApplicationName("Codex Bridge")
     app.setOrganizationName("copilot-chatgpt")
     window = MainWindow()

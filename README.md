@@ -16,6 +16,8 @@ DeepSeek 本身原生支持 Responses API，单独使用 DeepSeek **不需要网
 
 同步程序每五分钟查询当前账号的 Copilot 模型列表，只添加账号可见、已启用且声明支持流式输出和工具调用的聊天模型。模型的端点、上下文、推理强度和视觉能力从账号返回的元数据生成；模型兼容性依赖 LiteLLM、Codex 和上游，不能保证未来所有模型均可用。失去访问权限的已管理模型从选择器隐藏，但路由保留以免直接破坏旧会话；已撤销的模型仍可能调用失败。
 
+网关会在转发 `/v1/responses` 请求前修复工具调用历史：把被用户消息、推理项等隔开的 `function_call_output` / `custom_tool_call_output` 移回对应工具调用之后，并为缺失输出的旧工具调用补上占位结果，避免严格上游以 `No tool output found for tool call ...` 拒绝整个会话。`sync` 会把修复模块安装到 `~/.config/copilot-chatgpt/tool_call_repair.py` 并登记到 LiteLLM 的 `callbacks` 中。
+
 已知例外：`grok-4.7` 的普通工具调用可用，但它拒绝 Codex `0.178.0-alpha.5` 发送的部分工具格式，故暂时从选择器隐藏。修复兼容性之前，不建议依赖该模型的旧会话。
 
 Codex 启动时读取模型目录。为避免中断对话，同步在检测到 ChatGPT/Codex 进程或网关活动连接时推迟；完全退出客户端后等待定时器执行，或手动执行 `sync`，然后再打开客户端。进程和连接检查是尽力保护，不是跨所有客户端的无竞争事务。
@@ -80,6 +82,18 @@ macOS 上还可以生成可双击启动的应用图标（安装到 `~/Applicatio
 open -a "$HOME/Applications/Codex Bridge.app"
 ```
 
+Linux 下可以生成应用菜单/启动器图标（安装到 `~/.local/share/applications/codex-bridge.desktop` 和图标目录）：
+
+```bash
+.venv/bin/python install_linux_desktop.py
+```
+
+安装后在应用菜单中搜索并点击 **Codex Bridge** 即可打开。如果图形界面和网关命令使用不同的 Python 环境（例如用 conda base 运行 PySide6，而网关仍在独立虚拟环境中），可用 `--python` 指定带 PySide6 的 GUI 解释器、用 `--bridge-python` 指定带 litellm 的网关命令解释器；使用 `--uninstall` 可移除启动器。
+
+```bash
+conda run -n base python install_linux_desktop.py --bridge-python /path/to/venv/bin/python
+```
+
 界面支持：
 
 - 查看网关状态、模型数量、GitHub Copilot 授权状态和 DeepSeek API key 状态；
@@ -111,6 +125,8 @@ open -a "$HOME/Applications/Codex Bridge.app"
 ```bash
 .venv/bin/python bridge.py sync
 ```
+
+`sync` 也会安装或更新工具调用历史修复模块；更新仓库代码后执行一次 `sync`，再重启客户端即可让已有会话继续使用修复后的网关。
 
 也可以直接用命令行启动、停止或重启网关：
 

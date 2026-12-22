@@ -93,6 +93,24 @@ class ModelTests(unittest.TestCase):
             bridge.merge(config, catalog, {"models": "invalid"}, [model()])
 
 
+class ToolCallRepairConfigTests(unittest.TestCase):
+    def test_enable_adds_callback_without_clobbering_existing_callbacks(self):
+        config = {}
+        bridge.enable_tool_call_repair(config)
+        self.assertEqual(config, {"litellm_settings": {"callbacks": [bridge.TOOL_CALL_REPAIR_CALLBACK]}})
+        bridge.enable_tool_call_repair(config)
+        self.assertEqual(config["litellm_settings"]["callbacks"], [bridge.TOOL_CALL_REPAIR_CALLBACK])
+
+        config = {"litellm_settings": {"callbacks": "existing.callback"}}
+        bridge.enable_tool_call_repair(config)
+        self.assertEqual(
+            config["litellm_settings"]["callbacks"],
+            ["existing.callback", bridge.TOOL_CALL_REPAIR_CALLBACK],
+        )
+        with self.assertRaises(ValueError):
+            bridge.enable_tool_call_repair({"litellm_settings": {"callbacks": 1}})
+
+
 class ClientBusyTests(unittest.TestCase):
     def test_macos_process_detection_matches_codex_and_chatgpt_helpers(self):
         lines = [
@@ -158,6 +176,30 @@ class SyncTests(unittest.TestCase):
             self.assertEqual(ctl.call_args_list[1].args[0], "kickstart")
             self.assertEqual(ctl.call_args_list[2].args[0], "kickstart")
             ready.assert_called_once()
+
+    def test_sync_installs_tool_call_repair_hook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg, cat, state = (root / name for name in ("config.yaml", "models.json", "state.json"))
+            cfg.write_text(bridge.yaml.safe_dump({
+                "model_list": [],
+                "litellm_settings": {"callbacks": ["existing.callback"]},
+            }))
+            cat.write_text(json.dumps({"models": []}))
+            with patch.multiple(bridge, CONFIG_FILE=cfg, CATALOG_FILE=cat, STATE_FILE=state, IS_MACOS=False), \
+                 patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(bridge, "client_busy", return_value=False), \
+                 patch.object(bridge.subprocess, "run", return_value=Mock(returncode=1)), \
+                 patch.object(bridge, "systemctl"):
+                bridge.sync_locked()
+            config = bridge.yaml.safe_load(cfg.read_text())
+            self.assertEqual(
+                config["litellm_settings"]["callbacks"],
+                ["existing.callback", bridge.TOOL_CALL_REPAIR_CALLBACK],
+            )
+            hook = root / bridge.TOOL_CALL_REPAIR_MODULE
+            self.assertTrue(hook.exists())
+            self.assertEqual(hook.read_text(), bridge.tool_call_repair_source().read_text())
 
     def test_active_client_defers_without_writing(self):
         with patch.object(bridge, "fetch_models", return_value=[model()]), \
@@ -265,6 +307,9 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(doc["tui"]["status_line_provider"]["server"], "copilot_usage")
             self.assertEqual(doc["tui"]["status_line_provider"]["tool"], "usage_status")
             self.assertEqual(deepseek.read_text(), "API_GPT_DEEPSEEK=test-key\n")
+            gateway = bridge.yaml.safe_load(paths["CONFIG_FILE"].read_text())
+            self.assertIn(bridge.TOOL_CALL_REPAIR_CALLBACK, gateway["litellm_settings"]["callbacks"])
+            self.assertTrue((config / bridge.TOOL_CALL_REPAIR_MODULE).exists())
             self.assertIn("EnvironmentFile=%h/.config/copilot-chatgpt/service.env", paths["SERVICE_FILE"].read_text())
             self.assertIn("gateway_launcher.py", paths["SERVICE_FILE"].read_text())
             self.assertIn("usage_server.py", paths["USAGE_SERVICE"].read_text())

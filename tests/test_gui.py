@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,12 @@ import gui
 
 
 class GuiHelperTests(unittest.TestCase):
+    def test_bridge_python_uses_explicit_override(self):
+        with patch.dict(os.environ, {"CODEX_BRIDGE_PYTHON": "/custom/python"}), \
+             patch.object(gui, "_python_has_modules", return_value=True) as check:
+            self.assertEqual(gui.bridge_python(), "/custom/python")
+        check.assert_called_once_with(Path("/custom/python"), ("litellm", "tomlkit", "yaml"))
+
     def test_deepseek_key_validation(self):
         self.assertTrue(gui.valid_deepseek_key("sk-abc123"))
         self.assertFalse(gui.valid_deepseek_key(""))

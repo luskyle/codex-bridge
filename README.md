@@ -202,7 +202,7 @@ ALIBABA_CLOUD_ACCESS_KEY_SECRET=你的AccessKeySecret
 - **Codex CLI 状态栏**：写入 `[tui]` 的 `status_line_provider`，底部状态栏直接显示当前模型、DeepSeek 余额、Token Plan 余量、Copilot 剩余额度（超出时会标红）和 Token 速度（tok/s）。生成过程中显示网关实时采样速度，空闲时显示最近一轮平均速度。状态栏由插件的 `usage_mcp.py` stdio MCP 服务提供，Codex 每秒刷新一次，余额和额度缓存 60 秒。
 - **网页备用面板**：本地用量服务监听 `127.0.0.1:41438`，可直接打开 `http://127.0.0.1:41438/dashboard`，或在 Qt 面板点击“打开用量面板”。
 
-Token 速度由网关侧的 `speed_monitor.py` 回调实时统计：`sync`/`setup` 会把该模块安装到 `~/.config/copilot-chatgpt/speed_monitor.py` 并登记到 LiteLLM `callbacks`。回调监听上游流式响应（Responses API 的文本/推理/工具参数增量和 Chat Completions 增量），用 tiktoken 估算已输出 Token 数，按最近 3 秒窗口计算实时 tok/s，每秒写入一份包含最近 240 个采样点的滚动序列 `~/.config/copilot-chatgpt/live-speed.json`（权限 600）。Qt 界面每秒读取该文件更新平滑曲线和“Token 速度”卡片；StatusWorker 每 5 秒同步其他额度信息。空闲时曲线回落到 0 并标注“空闲”，卡片回退显示最近一轮完成回合的平均速度。没有网关实时数据时，界面会回退到从 `~/.codex/sessions/` 会话记录解析的平均速度。
+Token 速度由网关侧的 `speed_monitor.py` 回调实时统计：`sync`/`setup` 会把该模块安装到 `~/.config/copilot-chatgpt/speed_monitor.py` 并登记到 LiteLLM `callbacks`。回调不依赖固定事件白名单，而是从所有流式事件中提取增量文本（Responses API 任意 `*.delta` 事件、done 完整快照的缺失补全、Chat Completions 的文本/推理/工具调用增量；排除二进制音频增量），用 tiktoken 估算已输出 Token 数，按最近 3 秒窗口计算实时 tok/s，每秒写入一份包含最近 240 个采样点的滚动序列 `~/.config/copilot-chatgpt/live-speed.json`（权限 600）。Qt 界面每秒读取该文件更新平滑曲线；StatusWorker 每 5 秒同步其他额度信息。空闲时曲线回落到 0 并标注“空闲”。没有网关实时数据时，界面会回退到从 `~/.codex/sessions/` 会话记录解析的平均速度。
 
 数据来源：DeepSeek 官方 `/user/balance` 接口、阿里云百炼 Token Plan 个人版用量接口（通过阿里云 AccessKey 生成临时控制台令牌）、GitHub Copilot `/copilot_internal/user` 接口、网关流式速度回调，以及 `~/.codex/sessions/` 中最新的 Codex 会话记录。查询失败时会显示缓存数据或错误提示，不会影响网关本身。
 

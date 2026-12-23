@@ -47,10 +47,47 @@ class LiveSpeedTrackerTests(unittest.TestCase):
         for chunk_type in (
             "response.function_call_arguments.delta",
             "response.reasoning_text.delta",
+            "response.future_unknown_text.delta",
         ):
             clock.value += 0.5
             tracker.observe("req-1", {"type": chunk_type, "delta": "abc"})
         self.assertGreater(tracker.sample()["tokens_per_second"], 0)
+
+    def test_all_delta_shapes_are_counted_without_double_counting(self):
+        clock = FakeClock(100.0)
+        tracker = self.make_tracker(clock)
+        tracker.start("req-done", "token-plan-auto")
+        clock.value = 100.5
+        tracker.observe(
+            "req-done",
+            {"type": "response.output_text.delta", "item_id": "msg_1", "delta": "hello " * 10},
+        )
+        clock.value = 101.0
+        tracker.observe(
+            "req-done",
+            {"type": "response.output_text.done", "item_id": "msg_1", "text": "hello " * 20},
+        )
+        after_done = tracker.requests["req-done"]["estimated_tokens"]
+        expected = speed_monitor.estimate_tokens("hello " * 20)
+        self.assertEqual(after_done, expected)
+        tracker.observe(
+            "req-done",
+            {"type": "response.output_text.done", "item_id": "msg_1", "text": "hello " * 20},
+        )
+        self.assertEqual(tracker.requests["req-done"]["estimated_tokens"], expected)
+        clock.value = 101.3
+        tracker.observe(
+            "req-done",
+            {"type": "response.output_text.done", "text": "done only " * 10},
+        )
+        self.assertGreater(tracker.requests["req-done"]["estimated_tokens"], expected)
+        tracker.observe("req-done", {"type": "response.output_item.done", "item": {}})
+        tracker.observe("req-done", {"type": "response.audio.delta", "delta": "QUJD" * 100})
+        tracker.sample()
+        self.assertEqual(
+            tracker.requests["req-done"]["estimated_tokens"],
+            expected + speed_monitor.estimate_tokens("done only " * 10),
+        )
 
     def test_enum_event_types_are_normalized(self):
         class ResponsesAPIStreamEvents:
@@ -96,6 +133,11 @@ class LiveSpeedTrackerTests(unittest.TestCase):
                 {"index": 0, "function": {"arguments": "{\"q\": 1}"}}
             ]}}]},
         )
+        tracker.observe(
+            "req-2",
+            {"choices": [{"index": 0, "delta": {"reasoning": "step", "function_call": {"arguments": "{\"x\": 2}"}}}]},
+        )
+        tracker.observe("req-2", {"choices": [{"index": 1, "text": "completion chunk"}]})
         payload = tracker.sample()
         self.assertGreater(payload["estimated_tokens"], 0)
         self.assertGreater(payload["tokens_per_second"], 0)

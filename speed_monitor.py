@@ -35,12 +35,16 @@ WINDOW_SECONDS = 3.0
 SERIES_LIMIT = 240
 MAX_REQUESTS = 8
 
-RESPONSES_DELTA_TYPES = {
-    "response.output_text.delta",
-    "response.reasoning_text.delta",
-    "response.reasoning_summary_text.delta",
-    "response.function_call_arguments.delta",
-    "response.custom_tool_call_input.delta",
+NON_TEXT_DELTA_TYPES = {"response.audio.delta"}
+
+RESPONSES_DONE_FIELDS = {
+    "response.output_text.done": "text",
+    "response.reasoning_text.done": "text",
+    "response.reasoning_summary_text.done": "text",
+    "response.refusal.done": "refusal",
+    "response.function_call_arguments.done": "arguments",
+    "response.custom_tool_call_input.done": "input",
+    "response.mcp_call_arguments.done": "arguments",
 }
 
 _ENCODING: Any = None
@@ -87,6 +91,16 @@ def event_type_name(value: Any) -> str:
     if isinstance(inner, str):
         return inner
     return str(value) if value is not None else ""
+
+
+def _responses_part_key(event_type: str, chunk: dict) -> tuple:
+    return (
+        event_type,
+        chunk.get("item_id", chunk.get("output_index", 0)),
+        chunk.get("output_index", 0),
+        chunk.get("content_index", 0),
+        chunk.get("summary_index", 0),
+    )
 
 
 def _sse_events(event: Any) -> list[dict]:
@@ -190,34 +204,46 @@ class LiveSpeedTracker:
     def _observe_mapping(self, record: dict, chunk: dict, now: float) -> None:
         pieces: list[tuple[Any, Any]] = []
         event_type = event_type_name(chunk.get("type"))
-        delta = chunk.get("delta")
-        if event_type in RESPONSES_DELTA_TYPES or (
-            isinstance(delta, str) and event_type.endswith(".delta")
-        ):
-            part_key = (
-                event_type,
-                chunk.get("item_id", chunk.get("output_index", 0)),
-                chunk.get("content_index", 0),
-                chunk.get("summary_index", 0),
-            )
-            pieces.append((part_key, delta))
+        if event_type not in NON_TEXT_DELTA_TYPES:
+            delta = chunk.get("delta")
+            part_key = _responses_part_key(event_type or "delta", chunk)
+            if isinstance(delta, str):
+                pieces.append((part_key, delta))
+            elif isinstance(delta, dict):
+                for field in ("content", "text", "reasoning_content", "reasoning", "refusal"):
+                    pieces.append(((*part_key, field), delta.get(field)))
         for choice in chunk.get("choices") or []:
             choice = choice if isinstance(choice, dict) else mapping(choice)
             if not choice:
                 continue
+            index = choice.get("index", 0)
             delta = mapping(choice.get("delta"))
-            for field in ("content", "reasoning_content"):
-                pieces.append(((choice.get("index", 0), field), delta.get(field)))
+            for field in ("content", "reasoning_content", "reasoning", "text", "refusal"):
+                pieces.append(((index, field), delta.get(field)))
             for tool in delta.get("tool_calls") or []:
                 tool = tool if isinstance(tool, dict) else mapping(tool)
                 if not tool:
                     continue
                 pieces.append(
                     (
-                        (choice.get("index", 0), "tool", tool.get("index", 0)),
+                        (index, "tool", tool.get("index", 0)),
                         mapping(tool.get("function")).get("arguments"),
                     )
                 )
+            function_call = mapping(delta.get("function_call"))
+            if function_call:
+                pieces.append(((index, "function_call"), function_call.get("arguments")))
+            pieces.append(((index, "text"), choice.get("text")))
+        if event_type in RESPONSES_DONE_FIELDS:
+            final_text = chunk.get(RESPONSES_DONE_FIELDS[event_type])
+            if isinstance(final_text, str) and final_text:
+                delta_type = event_type[: -len(".done")] + ".delta"
+                part_key = _responses_part_key(delta_type, chunk)
+                current = record["parts"].get(part_key, "")
+                if not current:
+                    pieces.append((part_key, final_text))
+                elif final_text.startswith(current) and len(final_text) > len(current):
+                    pieces.append((part_key, final_text[len(current) :]))
         for part_key, text in pieces:
             if not isinstance(text, str) or not text:
                 continue

@@ -99,7 +99,7 @@ conda run -n base python install_linux_desktop.py --bridge-python /path/to/venv/
 
 - 查看网关状态、模型数量、GitHub Copilot 授权状态、DeepSeek API key 和 Token Plan API key 状态；
 - 查看 DeepSeek 余额、Token Plan 个人版余量和 GitHub Copilot 剩余额度；
-- 查看 Token 速度平滑曲线图：网关实时采样流式输出速度（每秒一个采样点），在界面中绘制滚动曲线并标注最新速度；
+- 查看 Token 速度平滑曲线图：网关实时采样流式输出速度（每秒一个采样点），在界面中绘制滚动曲线，并标注最新、最高和平均速度（平均速度按非空闲采样点计算）；
 - 一键启动、停止、重启本地网关；
 - 在界面中安全保存 DeepSeek API key、Token Plan 个人版 API key 和用于查询 Token Plan 余量的阿里云 AccessKey，保存 API key 后自动重启网关；
 - 切换 Codex 默认模型（切换后需完全退出并重新打开 ChatGPT/Codex）；

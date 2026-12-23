@@ -118,6 +118,15 @@ class SpeedSeries:
         return changed
 
 
+def _speed_stats(points: list[tuple[float, float]]) -> tuple[float, float, float]:
+    if not points:
+        return 0.0, 0.0, 0.0
+    speeds = [max(0.0, float(value)) for _, value in points]
+    active = [value for value in speeds if value > 0]
+    average = sum(active) / len(active) if active else 0.0
+    return speeds[-1], max(speeds), average
+
+
 def _nice_ceiling(value: float) -> float:
     if value <= 0:
         return 10.0
@@ -194,9 +203,8 @@ class SpeedChart(QWidget):
             painter.end()
             return
 
-        speeds = [value for _, value in self._points]
-        latest_speed = speeds[-1]
-        axis_max = _nice_ceiling(max(speeds))
+        latest_speed, peak_speed, average_speed = _speed_stats(self._points)
+        axis_max = _nice_ceiling(peak_speed)
         timestamps = [ts for ts, _ in self._points]
         time_min = min(timestamps)
         time_max = max(timestamps)
@@ -252,7 +260,9 @@ class SpeedChart(QWidget):
         title_font.setBold(True)
         painter.setFont(title_font)
         painter.setPen(SPEED_ACCENT)
-        latest_label = f"最新 {latest_speed:.0f} tok/s"
+        latest_label = (
+            f"最新 {latest_speed:.0f} · 最高 {peak_speed:.0f} · 平均 {average_speed:.0f} tok/s"
+        )
         if latest_speed <= 0:
             latest_label += "（空闲）"
         painter.drawText(

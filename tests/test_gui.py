@@ -105,6 +105,15 @@ class GuiHelperTests(unittest.TestCase):
         )
         self.assertEqual(series.points(), [])
 
+    def test_speed_stats_report_latest_peak_and_active_average(self):
+        self.assertEqual(gui._speed_stats([]), (0.0, 0.0, 0.0))
+        latest, peak, average = gui._speed_stats([(1, 0), (2, 40), (3, 60), (4, 0)])
+        self.assertEqual(latest, 0.0)
+        self.assertEqual(peak, 60.0)
+        self.assertEqual(average, 50.0)
+        latest, peak, average = gui._speed_stats([(1, 0), (2, 0)])
+        self.assertEqual((latest, peak, average), (0.0, 0.0, 0.0))
+
     def test_nice_ceiling_rounds_up(self):
         self.assertEqual(gui._nice_ceiling(0), 10.0)
         self.assertEqual(gui._nice_ceiling(7), 10.0)

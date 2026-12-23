@@ -51,6 +51,8 @@ LOG_DIR = HOME / "Library/Logs/copilot-chatgpt"
 TOKEN_FILE = CONFIG / "github-token/access-token"
 ENV_FILE = CONFIG / "service.env"
 DEEPSEEK_ENV = CONFIG / "deepseek.env"
+TOKEN_PLAN_ENV = CONFIG / "token-plan.env"
+TOKEN_PLAN_KEY_ENV = "API_GPT_TOKEN_PLAN"
 PORT = 41437
 USAGE_PORT = 41438
 PLUGIN_NAME = "copilot-usage"
@@ -80,6 +82,199 @@ DEEPSEEK_MODELS = {
         "priority": 2,
     },
 }
+TOKEN_PLAN_BASE_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+TOKEN_PLAN_MODEL_PREFIX = "token-plan-"
+TOKEN_PLAN_KEY_PREFIX = "sk-sp-"
+TOKEN_PLAN_PRIORITY_BASE = 10
+TOKEN_PLAN_MODELS = {
+    "auto": {
+        "display_name": "auto",
+        "description": "DashScope model: auto",
+        "default_reasoning_level": "medium",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 1,
+    },
+    "qwen4-max": {
+        "display_name": "qwen4-max",
+        "description": "DashScope model: qwen4-max",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["low", "high", "xhigh"],
+        "context_window": 983616,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 2,
+    },
+    "qwen4-35b-a3b": {
+        "display_name": "qwen4-35b-a3b",
+        "description": "DashScope model: qwen4-35b-a3b",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["low", "high", "xhigh"],
+        "context_window": 983616,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 2,
+    },
+    "qwen3.8-max": {
+        "display_name": "qwen3.8-max",
+        "description": "DashScope model: qwen3.8-max",
+        "default_reasoning_level": "xhigh",
+        "reasoning_efforts": ["low", "medium", "xhigh"],
+        "context_window": 983616,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 3,
+    },
+    "qwen3.8-flash": {
+        "display_name": "qwen3.8-flash",
+        "description": "DashScope model: qwen3.8-flash",
+        "default_reasoning_level": "xhigh",
+        "reasoning_efforts": ["low", "medium", "xhigh"],
+        "context_window": 983616,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 4,
+    },
+    "qwen3.7-max": {
+        "display_name": "qwen3.7-max",
+        "description": "DashScope model: qwen3.7-max",
+        "default_reasoning_level": "medium",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 5,
+    },
+    "qwen3.7-plus": {
+        "display_name": "qwen3.7-plus",
+        "description": "DashScope model: qwen3.7-plus",
+        "default_reasoning_level": "medium",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "context_window": 1000000,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 6,
+    },
+    "qwen3.6-flash": {
+        "display_name": "qwen3.6-flash",
+        "description": "DashScope model: qwen3.6-flash",
+        "default_reasoning_level": "medium",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "context_window": 1000000,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 7,
+    },
+    "glm-5.3": {
+        "display_name": "glm-5.3",
+        "description": "DashScope model: glm-5.3",
+        "default_reasoning_level": "medium",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 8,
+    },
+    "glm-5.2": {
+        "display_name": "glm-5.2",
+        "description": "DashScope model: glm-5.2",
+        "default_reasoning_level": "medium",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 9,
+    },
+    "deepseek-v4.1-flash": {
+        "display_name": "deepseek-v4.1-flash",
+        "description": "DashScope model: deepseek-v4.1-flash",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["low", "high", "max"],
+        "context_window": 1000000,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 10,
+    },
+    "deepseek-v4.1-flash-1017": {
+        "display_name": "deepseek-v4.1-flash-1017",
+        "description": "DashScope model: deepseek-v4.1-flash-1017",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["high", "max"],
+        "context_window": 1000000,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 11,
+    },
+    "deepseek-v4.1-flash-1214": {
+        "display_name": "deepseek-v4.1-flash-1214",
+        "description": "DashScope model: deepseek-v4.1-flash-1214",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["high", "max"],
+        "context_window": 1000000,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 11,
+    },
+    "deepseek-v4-pro": {
+        "display_name": "deepseek-v4-pro",
+        "description": "DashScope model: deepseek-v4-pro",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["high", "max"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 12,
+    },
+    "deepseek-v4-pro-0813": {
+        "display_name": "deepseek-v4-pro-0813",
+        "description": "DashScope model: deepseek-v4-pro-0813",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["low", "high", "max"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 13,
+    },
+    "deepseek-v4-flash-0731": {
+        "display_name": "deepseek-v4-flash-0731",
+        "description": "DashScope model: deepseek-v4-flash-0731",
+        "default_reasoning_level": "high",
+        "reasoning_efforts": ["low", "high", "max"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 14,
+    },
+    "glm-5.4": {
+        "display_name": "glm-5.4",
+        "description": "DashScope model: glm-5.4",
+        "default_reasoning_level": "max",
+        "reasoning_efforts": ["low", "high", "max"],
+        "context_window": 1048576,
+        "supports_vision": True,
+        "supports_image_detail_original": True,
+        "supports_parallel_tool_calls": False,
+        "priority": 15,
+    },
+}
 CODEX_INCOMPATIBLE = {
     "grok-4.7": "rejects tool formats sent by Codex 0.178.0-alpha.5",
 }
@@ -103,6 +298,42 @@ def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
     finally:
         if os.path.exists(name):
             os.unlink(name)
+
+
+def read_env_value(path: Path, name: str) -> str:
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith(name + "="):
+                return line.partition("=")[2].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def write_env_value(path: Path, name: str, value: str) -> None:
+    lines: list[str] = []
+    if path.exists():
+        lines = path.read_text(encoding="utf-8").splitlines()
+    updated: list[str] = []
+    replaced = False
+    for line in lines:
+        if line.startswith(name + "="):
+            if not replaced:
+                updated.append(name + "=" + value)
+                replaced = True
+            continue
+        updated.append(line)
+    if not replaced:
+        updated.append(name + "=" + value)
+    atomic_write(path, "\n".join(updated) + "\n")
+
+
+def valid_token_plan_key(key: str) -> bool:
+    return (
+        key.startswith(TOKEN_PLAN_KEY_PREFIX)
+        and len(key) > len(TOKEN_PLAN_KEY_PREFIX)
+        and not any(c in key for c in "\r\n")
+    )
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -259,6 +490,68 @@ def deepseek_catalog_entry(slug: str) -> dict:
     return entry
 
 
+def token_plan_route(slug: str) -> dict:
+    spec = TOKEN_PLAN_MODELS[slug]
+    return {
+        "model_name": TOKEN_PLAN_MODEL_PREFIX + slug,
+        "litellm_params": {
+            "model": "openai/" + slug,
+            "api_base": TOKEN_PLAN_BASE_URL,
+            "api_key": "os.environ/" + TOKEN_PLAN_KEY_ENV,
+        },
+        "model_info": {
+            "mode": "responses",
+            "supported_endpoints": ["/v1/responses"],
+            "max_input_tokens": spec["context_window"],
+            "supports_reasoning": True,
+            "supported_reasoning_efforts": spec["reasoning_efforts"],
+            "supports_function_calling": True,
+            "supports_parallel_function_calling": spec["supports_parallel_tool_calls"],
+            "supports_vision": spec["supports_vision"],
+        },
+    }
+
+
+def token_plan_catalog_entry(slug: str) -> dict:
+    from litellm.proxy.common_utils.codex_model_catalog import codex_base_instructions
+    from litellm.proxy.common_utils.codex_model_translation import CodexCapabilities, codex_fallback_entry
+
+    spec = TOKEN_PLAN_MODELS[slug]
+    capabilities = CodexCapabilities(
+        context_window=spec["context_window"],
+        supports_vision=spec["supports_vision"],
+        supports_function_calling=True,
+        supports_parallel_function_calling=spec["supports_parallel_tool_calls"],
+        supports_reasoning=True,
+    )
+    entry = codex_fallback_entry(
+        slug=TOKEN_PLAN_MODEL_PREFIX + slug,
+        display_name="Token Plan " + spec["display_name"],
+        priority=TOKEN_PLAN_PRIORITY_BASE + spec["priority"],
+        capabilities=capabilities,
+        instructions=codex_base_instructions(),
+        reasoning_efforts=spec["reasoning_efforts"],
+        client_version="0.164.0",
+    ).model_dump(mode="json", exclude_none=True)
+    entry.update(
+        {
+            "description": spec["description"],
+            "default_reasoning_level": spec["default_reasoning_level"],
+            "shell_type": "default",
+            "max_context_window": spec["context_window"],
+            "effective_context_window_percent": 95,
+            "minimal_client_version": "0.164.0",
+            "supports_image_detail_original": spec["supports_image_detail_original"],
+            "supports_parallel_tool_calls": spec["supports_parallel_tool_calls"],
+            "supports_reasoning_summaries": False,
+            "supports_reasoning_summary_parameter": False,
+            "support_verbosity": False,
+            "truncation_policy": {"mode": "bytes", "limit": 10000},
+        }
+    )
+    return entry
+
+
 def ensure_codex_catalog() -> None:
     existing_text: str | None = None
     catalog: dict
@@ -277,15 +570,37 @@ def ensure_codex_catalog() -> None:
         raise RuntimeError(f"Codex 模型目录包含无效条目：{CATALOG_FILE}")
     present = {item.get("slug") for item in entries}
     missing = [slug for slug in DEEPSEEK_MODELS if slug not in present]
-    if not missing and existing_text is not None:
+    missing_token_plan = [
+        slug for slug in TOKEN_PLAN_MODELS if TOKEN_PLAN_MODEL_PREFIX + slug not in present
+    ]
+    if not missing and not missing_token_plan and existing_text is not None:
         return
     for slug in missing:
         entries.append(deepseek_catalog_entry(slug))
+    for slug in missing_token_plan:
+        entries.append(token_plan_catalog_entry(slug))
     text = json.dumps(catalog, ensure_ascii=False, indent=2) + "\n"
     if text != existing_text:
         CATALOG_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_write(CATALOG_FILE, text)
-        print(f"Added DeepSeek models to Codex catalog: {CATALOG_FILE}")
+        print(f"Added provider models to Codex catalog: {CATALOG_FILE}")
+
+
+def ensure_token_plan_models(config: dict, catalog: dict) -> None:
+    routes = config.get("model_list")
+    entries = catalog.get("models")
+    if not isinstance(routes, list) or not isinstance(entries, list):
+        raise ValueError("Gateway or catalog model list is invalid.")
+    route_names = {route.get("model_name") for route in routes if isinstance(route, dict)}
+    entry_names = {entry.get("slug") for entry in entries if isinstance(entry, dict)}
+    for slug in TOKEN_PLAN_MODELS:
+        name = TOKEN_PLAN_MODEL_PREFIX + slug
+        if name not in route_names:
+            routes.append(token_plan_route(slug))
+            route_names.add(name)
+        if name not in entry_names:
+            entries.append(token_plan_catalog_entry(slug))
+            entry_names.add(name)
 
 
 def merge(config: dict, catalog: dict, state: dict, models: list[dict]) -> tuple[dict, dict, dict]:
@@ -538,6 +853,7 @@ def sync_locked() -> bool:
     catalog = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
     config, catalog, state = merge(config, catalog, state, models)
+    ensure_token_plan_models(config, catalog)
     enable_tool_call_repair(config)
     outputs = {
         CONFIG_FILE: yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
@@ -753,7 +1069,8 @@ def launchd_gateway(executable: str) -> dict:
         "--config", str(CONFIG_FILE), "--host", "127.0.0.1", "--port", str(PORT),
     ]
     command = (
-        f"set -a; . {shlex.quote(str(ENV_FILE))}; . {shlex.quote(str(DEEPSEEK_ENV))}; set +a; "
+        f"set -a; . {shlex.quote(str(ENV_FILE))}; . {shlex.quote(str(DEEPSEEK_ENV))}; "
+        f". {shlex.quote(str(TOKEN_PLAN_ENV))}; set +a; "
         f"export GITHUB_COPILOT_TOKEN_DIR={shlex.quote(str(TOKEN_FILE.parent))}; "
         f"exec {shell_command(gateway_args)}"
     )
@@ -903,16 +1220,27 @@ def setup() -> None:
         if not key or any(c in key for c in "\r\n"):
             raise ValueError("A nonempty single-line DeepSeek API key is required.")
         atomic_write(DEEPSEEK_ENV, "API_GPT_DEEPSEEK=" + key + "\n")
-    for path in (ENV_FILE, DEEPSEEK_ENV):
+    existing_token_plan_key = read_env_value(TOKEN_PLAN_ENV, TOKEN_PLAN_KEY_ENV)
+    token_plan_key = existing_token_plan_key
+    if not token_plan_key and sys.stdin.isatty():
+        token_plan_key = getpass.getpass("Token Plan API key (personal, sk-sp-..., leave blank to skip): ").strip()
+    if token_plan_key and not valid_token_plan_key(token_plan_key):
+        raise ValueError("A single-line Token Plan personal API key starting with sk-sp- is required.")
+    if not TOKEN_PLAN_ENV.exists() or token_plan_key != existing_token_plan_key:
+        write_env_value(TOKEN_PLAN_ENV, TOKEN_PLAN_KEY_ENV, token_plan_key)
+    for path in (ENV_FILE, DEEPSEEK_ENV, TOKEN_PLAN_ENV):
         os.chmod(path, 0o600)
     if not CONFIG_FILE.exists():
         routes = []
         for slug in DEEPSEEK_MODELS:
             routes.append({"model_name": slug, "litellm_params": {"model": "openai/" + slug, "api_base": DEEPSEEK_BASE_URL, "api_key": "os.environ/API_GPT_DEEPSEEK"}, "model_info": {"mode": "responses", "supported_endpoints": ["/v1/responses"]}})
+        for slug in TOKEN_PLAN_MODELS:
+            routes.append(token_plan_route(slug))
         atomic_write(CONFIG_FILE, yaml.safe_dump({"model_list": routes, "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"}, "litellm_settings": {"telemetry": False, "callbacks": [TOOL_CALL_REPAIR_CALLBACK]}}, sort_keys=False))
     doc = tomlkit.parse(original)
     doc["model_provider"] = "local_router"
-    if doc.get("model") not in DEEPSEEK_MODELS:
+    token_plan_slugs = {TOKEN_PLAN_MODEL_PREFIX + slug for slug in TOKEN_PLAN_MODELS}
+    if doc.get("model") not in DEEPSEEK_MODELS and doc.get("model") not in token_plan_slugs:
         doc["model"] = "deepseek-flash"
     doc["model_catalog_json"] = str(CATALOG_FILE)
     features = doc.setdefault("features", tomlkit.table())
@@ -947,7 +1275,7 @@ def setup() -> None:
     tui["status_line_provider"] = statusline_provider
     providers = doc.setdefault("model_providers", tomlkit.table())
     provider = tomlkit.table()
-    provider.update({"name": "DeepSeek and GitHub Copilot", "base_url": f"http://127.0.0.1:{PORT}/v1", "wire_api": "responses"})
+    provider.update({"name": "DeepSeek, Token Plan and GitHub Copilot", "base_url": f"http://127.0.0.1:{PORT}/v1", "wire_api": "responses"})
     provider["auth"] = {"command": "/usr/bin/sed", "args": ["-n", "s/^LITELLM_MASTER_KEY=//p", str(ENV_FILE)]}
     providers["local_router"] = provider
     unit = f"""[Unit]
@@ -958,6 +1286,7 @@ After=network-online.target
 Type=simple
 EnvironmentFile=%h/.config/copilot-chatgpt/service.env
 EnvironmentFile=%h/.config/copilot-chatgpt/deepseek.env
+EnvironmentFile=-%h/.config/copilot-chatgpt/token-plan.env
 Environment=GITHUB_COPILOT_TOKEN_DIR={quoted(str(TOKEN_FILE.parent))}
 ExecStart={quoted(executable)} {quoted(launcher)} --config {quoted(str(CONFIG_FILE))} --host 127.0.0.1 --port {PORT}
 Restart=on-failure

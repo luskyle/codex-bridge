@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -169,6 +170,20 @@ class GatewayLauncherTests(unittest.TestCase):
         apply.assert_called_once_with()
         litellm = str(Path(sys.executable).absolute().parent / "litellm")
         execv.assert_called_once_with(litellm, [litellm, "--config", "config.yaml", "--port", "41437"])
+
+    def test_loads_token_plan_env_for_existing_service_units(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "token-plan.env"
+            env_file.write_text("API_GPT_TOKEN_PLAN=sk-sp-test\n")
+            with patch.dict(gateway_launcher.os.environ, {}, clear=True):
+                gateway_launcher.load_token_plan_env(env_file)
+                self.assertEqual(gateway_launcher.os.environ["API_GPT_TOKEN_PLAN"], "sk-sp-test")
+            with patch.dict(gateway_launcher.os.environ, {}, clear=True):
+                gateway_launcher.load_token_plan_env(Path(directory) / "missing.env")
+                self.assertEqual(gateway_launcher.os.environ["API_GPT_TOKEN_PLAN"], "")
+            with patch.dict(gateway_launcher.os.environ, {"API_GPT_TOKEN_PLAN": "sk-sp-existing"}, clear=True):
+                gateway_launcher.load_token_plan_env(env_file)
+                self.assertEqual(gateway_launcher.os.environ["API_GPT_TOKEN_PLAN"], "sk-sp-existing")
 
 
 if __name__ == "__main__":

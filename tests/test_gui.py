@@ -30,6 +30,35 @@ class GuiHelperTests(unittest.TestCase):
                 self.assertEqual(gui.read_deepseek_key(), "sk-secret")
             self.assertEqual(env.stat().st_mode & 0o777, 0o600)
 
+    def test_token_plan_key_validation_and_round_trip(self):
+        self.assertTrue(gui.valid_token_plan_key("sk-sp-abc123"))
+        self.assertFalse(gui.valid_token_plan_key("sk-abc123"))
+        self.assertFalse(gui.valid_token_plan_key("sk-sp-"))
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "token-plan.env"
+            with patch.object(bridge, "TOKEN_PLAN_ENV", env):
+                self.assertEqual(gui.read_token_plan_key(), "")
+                gui.save_token_plan_key("sk-sp-secret")
+                self.assertEqual(gui.read_token_plan_key(), "sk-sp-secret")
+            self.assertEqual(env.read_text(), "API_GPT_TOKEN_PLAN=sk-sp-secret\n")
+            self.assertEqual(env.stat().st_mode & 0o777, 0o600)
+
+    def test_aliyun_access_key_round_trip_preserves_token_plan_key(self):
+        self.assertTrue(gui.valid_aliyun_credentials("test-ak", "test-secret"))
+        self.assertFalse(gui.valid_aliyun_credentials("test-ak", ""))
+        self.assertFalse(gui.valid_aliyun_credentials("test-ak", "bad\nsecret"))
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / "token-plan.env"
+            env.write_text("API_GPT_TOKEN_PLAN=sk-sp-secret\n")
+            with patch.object(bridge, "TOKEN_PLAN_ENV", env):
+                gui.save_aliyun_credentials("test-ak", "test-secret")
+                self.assertEqual(gui.read_aliyun_credentials(), ("test-ak", "test-secret"))
+                gui.save_token_plan_key("sk-sp-new")
+                self.assertEqual(gui.read_token_plan_key(), "sk-sp-new")
+                self.assertEqual(gui.read_aliyun_credentials(), ("test-ak", "test-secret"))
+            self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_ID=test-ak\n", env.read_text())
+            self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_SECRET=test-secret\n", env.read_text())
+
     def test_login_banner_line_is_parsed(self):
         match = gui.LOGIN_LINE.search(
             "Please visit https://github.com/login/device and enter code ABCD-1234 to authenticate."

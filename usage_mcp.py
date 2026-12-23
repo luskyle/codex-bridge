@@ -15,10 +15,11 @@ TOOL_NAME = "usage_status"
 
 TOOL = {
     "name": TOOL_NAME,
-    "title": "DeepSeek + Copilot 用量",
+    "title": "DeepSeek + Token Plan + Copilot 用量",
     "description": (
-        "Show DeepSeek account balance, GitHub Copilot remaining quota, "
-        "and recent Codex token generation speed as an interactive panel."
+        "Show DeepSeek account balance, Aliyun Token Plan remaining quota, "
+        "GitHub Copilot remaining quota, and recent Codex token generation speed "
+        "as an interactive panel."
     ),
     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     "annotations": {"readOnlyHint": True},
@@ -65,6 +66,7 @@ def render_statusline(state: dict) -> dict:
     snapshot = usage.usage_snapshot(thread_id)
     deepseek = snapshot.get("deepseek") or {}
     copilot = snapshot.get("copilot") or {}
+    token_plan = snapshot.get("token_plan") or {}
     speed = snapshot.get("speed")
 
     children: list[dict] = [_text("status-model", model_name)]
@@ -99,6 +101,31 @@ def render_statusline(state: dict) -> dict:
             {"type": "badge", "props": {"color": "danger"}, "children": ["Copilot 不可用"]}
         )
 
+    if token_plan.get("ok"):
+        summary = usage.token_plan_summary(token_plan)
+        if not token_plan.get("has_quota"):
+            children.append(_text("status-metadata", summary))
+        else:
+            remaining = usage._to_float(token_plan.get("remaining_percent"))
+            if remaining <= 0:
+                children.append(
+                    {"type": "badge", "props": {"color": "danger"}, "children": [summary]}
+                )
+            elif remaining < 15:
+                children.append(
+                    {"type": "badge", "props": {"color": "warning"}, "children": [summary]}
+                )
+            else:
+                children.append(_text("status-limit", summary))
+    else:
+        error = str(token_plan.get("error") or "")
+        if "未配置" in error:
+            children.append(_text("status-metadata", "Token Plan 未配置"))
+        else:
+            children.append(
+                {"type": "badge", "props": {"color": "danger"}, "children": ["Token Plan 不可用"]}
+            )
+
     latest = (speed or {}).get("latest") if isinstance(speed, dict) else None
     if isinstance(latest, dict) and latest.get("tokens_per_second") is not None:
         speed_text = f"{latest['tokens_per_second']:.0f} tok/s"
@@ -121,8 +148,10 @@ def render_statusline(state: dict) -> dict:
 def _summary_text(snapshot: dict) -> str:
     deepseek = snapshot.get("deepseek") or {}
     copilot = snapshot.get("copilot") or {}
+    token_plan = snapshot.get("token_plan") or {}
     speed = snapshot.get("speed")
     lines = [f"{usage.deepseek_summary(deepseek)}（{usage.deepseek_detail(deepseek)}）"]
+    lines.append(f"{usage.token_plan_summary(token_plan)}（{usage.token_plan_detail(token_plan)}）")
     reset = f"（重置 {copilot.get('reset_date')}）" if copilot.get("ok") and copilot.get("reset_date") else ""
     lines.append(f"{usage.copilot_summary(copilot)}{reset}")
     lines.append(f"Token 速度: {usage.speed_value(speed)}（{usage.speed_detail(speed)}）")
@@ -154,7 +183,7 @@ def respond(method: str, params: dict):
             "resources": [
                 {
                     "name": "statusline",
-                    "description": "DeepSeek balance, Copilot quota and token speed for the Codex statusline",
+                    "description": "DeepSeek balance, Token Plan quota, Copilot quota and token speed for the Codex statusline",
                     "uri": STATUSLINE_URI,
                     "mimeType": "application/json",
                 },

@@ -19,6 +19,31 @@ SAMPLE_SNAPSHOT = {
         "granted": 0.0,
         "topped_up": 642.57,
     },
+    "token_plan": {
+        "ok": True,
+        "has_quota": True,
+        "used_percent": 25.0,
+        "remaining_percent": 75.0,
+        "reset_time": 1790920800000,
+        "primary": {
+            "key": "per1Month",
+            "count": 1,
+            "unit": "Month",
+            "used_percent": 25.0,
+            "remaining_percent": 75.0,
+            "reset_time": 1790920800000,
+        },
+        "windows": [
+            {
+                "key": "per1Month",
+                "count": 1,
+                "unit": "Month",
+                "used_percent": 25.0,
+                "remaining_percent": 75.0,
+                "reset_time": 1790920800000,
+            }
+        ],
+    },
     "copilot": {
         "ok": True,
         "plan": "individual_max",
@@ -54,6 +79,9 @@ class UsageTests(unittest.TestCase):
         snapshot = SAMPLE_SNAPSHOT
         self.assertEqual(usage.deepseek_summary(snapshot["deepseek"]), "DeepSeek ¥642.57")
         self.assertIn("可用", usage.deepseek_detail(snapshot["deepseek"]))
+        self.assertEqual(usage.token_plan_summary(snapshot["token_plan"]), "Token Plan 剩余 75%")
+        self.assertIn("本月已用 25%", usage.token_plan_detail(snapshot["token_plan"]))
+        self.assertIn("重置", usage.token_plan_detail(snapshot["token_plan"]))
         self.assertEqual(
             usage.copilot_summary(snapshot["copilot"]),
             "Copilot Max 剩余 0%（已用 20052/20000）",
@@ -113,6 +141,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(tree["type"], "row")
         texts = json.dumps(tree, ensure_ascii=False)
         self.assertIn("DeepSeek ¥642.57", texts)
+        self.assertIn("Token Plan 剩余 75%", texts)
         self.assertIn("Copilot Max 剩余 0%", texts)
         self.assertIn("88 tok/s", texts)
 
@@ -125,11 +154,142 @@ class UsageTests(unittest.TestCase):
         html = build_dashboard_html(SAMPLE_SNAPSHOT)
         self.assertIn("Codex 用量与速度", html)
         self.assertIn("DeepSeek", html)
+        self.assertIn("Token Plan 余量", html)
         self.assertIn("usage.json", html)
 
         tool = usage_mcp.respond("tools/list", {})["tools"][0]
         self.assertEqual(tool["_meta"]["ui"]["resourceUri"], usage_mcp.DASHBOARD_URI)
         self.assertEqual(tool["_meta"]["openai/ui"]["entrypoints"][0]["type"], "statusline")
+
+    def test_token_plan_windows_and_quota_data_are_parsed(self):
+        response = {
+            "data": {
+                "DataV2": {
+                    "data": {
+                        "data": {
+                            "per1WeekPercentage": 0.13,
+                            "per1WeekResetTime": 1786417680000,
+                            "per5HourPercentage": 0.43,
+                            "per5HourResetTime": 1785868560000,
+                            "requestId": "ignored",
+                        }
+                    }
+                }
+            }
+        }
+        windows = usage._token_plan_windows(response)
+        self.assertEqual([window["key"] for window in windows], ["per5Hour", "per1Week"])
+        self.assertEqual(windows[0]["used_percent"], 43.0)
+        self.assertEqual(windows[0]["remaining_percent"], 57.0)
+        self.assertEqual(windows[1]["used_percent"], 13.0)
+
+        monthly = {
+            "data": {
+                "DataV2": {
+                    "data": {
+                        "data": {
+                            "per1MonthPercentage": 0.5,
+                            "per1MonthResetTime": 1786000000000,
+                        }
+                    }
+                }
+            }
+        }
+        with patch.object(usage, "_get_token_plan_console_token", return_value="token"), \
+             patch.object(usage, "_token_plan_console_request", return_value=monthly):
+            data = usage._fetch_token_plan_usage()
+        self.assertTrue(data["has_quota"])
+        self.assertEqual(data["used_percent"], 50.0)
+        self.assertEqual(data["remaining_percent"], 50.0)
+        self.assertEqual(data["primary"]["key"], "per1Month")
+
+    def test_token_plan_credentials_and_console_token_are_read_from_env_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "token-plan.env"
+            env_file.write_text(
+                "API_GPT_TOKEN_PLAN=sk-sp-test\n"
+                "ALIBABA_CLOUD_ACCESS_KEY_ID=test-ak\n"
+                "ALIBABA_CLOUD_ACCESS_KEY_SECRET=test-secret\n"
+            )
+            with patch.object(usage, "TOKEN_PLAN_ENV", env_file), \
+                 patch.dict(usage.os.environ, {}, clear=True):
+                self.assertEqual(
+                    usage._token_plan_credentials(),
+                    {
+                        "access_key_id": "test-ak",
+                        "access_key_secret": "test-secret",
+                        "security_token": "",
+                    },
+                )
+            env_file.write_text("TOKEN_PLAN_CONSOLE_ACCESS_TOKEN=direct-token\n")
+            with patch.object(usage, "TOKEN_PLAN_ENV", env_file), \
+                 patch.dict(usage.os.environ, {}, clear=True):
+                self.assertEqual(usage._token_plan_console_token(), "direct-token")
+
+    def test_token_plan_missing_credentials_reports_configuration_error(self):
+        with patch.object(usage, "_token_plan_console_token", return_value=""), \
+             patch.object(usage, "_token_plan_credentials", return_value={}), \
+             patch.object(usage, "_TOKEN_PLAN_TOKEN_CACHE", None):
+            with self.assertRaises(RuntimeError) as context:
+                usage._fetch_token_plan_usage()
+        self.assertIn("未配置阿里云 AccessKey", str(context.exception))
+
+    def test_acs3_headers_match_reference_signature(self):
+        headers = usage._acs3_headers(
+            "test-ak",
+            "test-secret",
+            "GenerateCLIAccessToken",
+            "2026-02-10",
+            "modelstudio.cn-beijing.aliyuncs.com",
+            "/modelstudio/cli/generateAccessToken",
+            date="2026-01-01T12:00:00Z",
+            nonce="00000000-0000-4000-8000-000000000000",
+        )
+        self.assertEqual(
+            headers["authorization"],
+            "ACS3-HMAC-SHA256 Credential=test-ak,"
+            "SignedHeaders=content-type;host;x-acs-action;x-acs-content-sha256;"
+            "x-acs-date;x-acs-signature-nonce;x-acs-version,"
+            "Signature=55fffb28bfd2d9611503e2a5f86d0c77372e9617b7b65fcdc968efcb044349cc",
+        )
+        self.assertEqual(headers["x-acs-action"], "GenerateCLIAccessToken")
+        self.assertEqual(headers["x-acs-version"], "2026-02-10")
+
+    def test_token_plan_permission_error_has_actionable_hint(self):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {
+                        "data": {
+                            "success": False,
+                            "errorCode": "BailianGateway.Team.NotAuthorised",
+                        }
+                    }
+                ).encode()
+
+        with patch.object(usage, "_open", return_value=Response()):
+            with self.assertRaises(RuntimeError) as context:
+                usage._token_plan_console_request("token")
+        message = str(context.exception)
+        self.assertIn("AliyunTokenPlanReadOnlyAccess", message)
+        self.assertIn("主账号 AccessKey", message)
+
+    def test_token_plan_empty_quota_data_has_no_quota(self):
+        with patch.object(usage, "_get_token_plan_console_token", return_value="token"), \
+             patch.object(
+                 usage,
+                 "_token_plan_console_request",
+                 return_value={"data": {"DataV2": {"data": {"data": {}}}}},
+             ):
+            data = usage._fetch_token_plan_usage()
+        self.assertFalse(data["has_quota"])
+        self.assertEqual(data["windows"], [])
 
     def test_usage_requests_use_current_system_proxy(self):
         request = usage.urllib.request.Request(usage.DEEPSEEK_URL)

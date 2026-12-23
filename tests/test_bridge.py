@@ -67,6 +67,60 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(entry["input_modalities"], ["text"])
         self.assertTrue(entry["base_instructions"])
 
+    def test_token_plan_routes_and_catalog_entries_use_documented_metadata(self):
+        route = bridge.token_plan_route("qwen3.8-max")
+        self.assertEqual(route["model_name"], "token-plan-qwen3.8-max")
+        self.assertEqual(route["litellm_params"]["model"], "openai/qwen3.8-max")
+        self.assertEqual(route["litellm_params"]["api_base"], bridge.TOKEN_PLAN_BASE_URL)
+        self.assertEqual(route["litellm_params"]["api_key"], "os.environ/API_GPT_TOKEN_PLAN")
+        self.assertEqual(route["model_info"]["mode"], "responses")
+        self.assertEqual(route["model_info"]["supported_endpoints"], ["/v1/responses"])
+        self.assertEqual(route["model_info"]["supported_reasoning_efforts"], ["low", "medium", "xhigh"])
+        self.assertTrue(route["model_info"]["supports_vision"])
+        self.assertFalse(route["model_info"]["supports_parallel_function_calling"])
+
+        entry = bridge.token_plan_catalog_entry("qwen3.8-max")
+        self.assertEqual(entry["slug"], "token-plan-qwen3.8-max")
+        self.assertEqual(entry["display_name"], "Token Plan qwen3.8-max")
+        self.assertEqual(entry["context_window"], 983616)
+        self.assertEqual(entry["default_reasoning_level"], "xhigh")
+        self.assertEqual(entry["shell_type"], "default")
+        self.assertEqual(entry["input_modalities"], ["text", "image"])
+        self.assertFalse(entry["supports_parallel_tool_calls"])
+        self.assertFalse(entry["supports_reasoning_summaries"])
+        self.assertFalse(entry["supports_reasoning_summary_parameter"])
+        self.assertFalse(entry["support_verbosity"])
+        self.assertEqual(entry["truncation_policy"], {"mode": "bytes", "limit": 10000})
+
+        text_only = bridge.token_plan_catalog_entry("auto")
+        self.assertEqual(text_only["input_modalities"], ["text"])
+        self.assertFalse(text_only["supports_image_detail_original"])
+
+    def test_token_plan_key_validation(self):
+        self.assertTrue(bridge.valid_token_plan_key("sk-sp-abc123"))
+        self.assertFalse(bridge.valid_token_plan_key(""))
+        self.assertFalse(bridge.valid_token_plan_key("sk-sp-"))
+        self.assertFalse(bridge.valid_token_plan_key("sk-abc123"))
+        self.assertFalse(bridge.valid_token_plan_key("sk-sp-abc\nother"))
+
+    def test_ensure_token_plan_models_adds_missing_routes_and_catalog_entries(self):
+        config = {"model_list": [{"model_name": "custom", "litellm_params": {"model": "other/custom"}}]}
+        catalog = {"models": [{"slug": "custom", "display_name": "Custom"}]}
+        bridge.ensure_token_plan_models(config, catalog)
+        routes = {route["model_name"]: route for route in config["model_list"]}
+        entries = {entry["slug"]: entry for entry in catalog["models"]}
+        self.assertIn("custom", routes)
+        self.assertIn("custom", entries)
+        self.assertEqual(len(routes), 1 + len(bridge.TOKEN_PLAN_MODELS))
+        self.assertEqual(len(entries), 1 + len(bridge.TOKEN_PLAN_MODELS))
+        self.assertEqual(
+            routes["token-plan-deepseek-v4-pro"]["litellm_params"]["model"],
+            "openai/deepseek-v4-pro",
+        )
+        snapshot = copy.deepcopy((config, catalog))
+        bridge.ensure_token_plan_models(config, catalog)
+        self.assertEqual((config, catalog), snapshot)
+
     def test_merge_preserves_user_routes_and_old_sessions_and_is_idempotent(self):
         config = {"model_list": [
             {"model_name": "deepseek-flash", "litellm_params": {"model": "openai/deepseek-flash"}},
@@ -197,6 +251,10 @@ class SyncTests(unittest.TestCase):
                 config["litellm_settings"]["callbacks"],
                 ["existing.callback", bridge.TOOL_CALL_REPAIR_CALLBACK],
             )
+            route_names = [route["model_name"] for route in config["model_list"]]
+            self.assertIn("token-plan-auto", route_names)
+            catalog = json.loads(cat.read_text())
+            self.assertIn("token-plan-auto", [entry["slug"] for entry in catalog["models"]])
             hook = root / bridge.TOOL_CALL_REPAIR_MODULE
             self.assertTrue(hook.exists())
             self.assertEqual(hook.read_text(), bridge.tool_call_repair_source().read_text())
@@ -276,10 +334,17 @@ class SetupTests(unittest.TestCase):
             env.write_text("LITELLM_MASTER_KEY=test-key\n")
             deepseek = config / "deepseek.env"
             deepseek.write_text("API_GPT_DEEPSEEK=test-key\n")
+            token_plan = config / "token-plan.env"
+            token_plan.write_text(
+                "API_GPT_TOKEN_PLAN=sk-sp-test-key\n"
+                "ALIBABA_CLOUD_ACCESS_KEY_ID=test-ak\n"
+                "ALIBABA_CLOUD_ACCESS_KEY_SECRET=test-secret\n"
+            )
             paths = {
                 "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
                 "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
-                "DEEPSEEK_ENV": deepseek, "SERVICE_FILE": units / "copilot-chatgpt.service",
+                "DEEPSEEK_ENV": deepseek, "TOKEN_PLAN_ENV": token_plan,
+                "SERVICE_FILE": units / "copilot-chatgpt.service",
                 "SYNC_SERVICE": units / "copilot-chatgpt-sync.service",
                 "TIMER_FILE": units / "copilot-chatgpt-sync.timer",
                 "USAGE_SERVICE": units / "copilot-chatgpt-usage.service",
@@ -307,13 +372,61 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(doc["tui"]["status_line_provider"]["server"], "copilot_usage")
             self.assertEqual(doc["tui"]["status_line_provider"]["tool"], "usage_status")
             self.assertEqual(deepseek.read_text(), "API_GPT_DEEPSEEK=test-key\n")
+            self.assertIn("API_GPT_TOKEN_PLAN=sk-sp-test-key\n", token_plan.read_text())
+            self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_ID=test-ak\n", token_plan.read_text())
+            self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_SECRET=test-secret\n", token_plan.read_text())
             gateway = bridge.yaml.safe_load(paths["CONFIG_FILE"].read_text())
             self.assertIn(bridge.TOOL_CALL_REPAIR_CALLBACK, gateway["litellm_settings"]["callbacks"])
+            token_plan_routes = [
+                route for route in gateway["model_list"]
+                if route["model_name"].startswith(bridge.TOKEN_PLAN_MODEL_PREFIX)
+            ]
+            self.assertEqual(len(token_plan_routes), len(bridge.TOKEN_PLAN_MODELS))
             self.assertTrue((config / bridge.TOOL_CALL_REPAIR_MODULE).exists())
             self.assertIn("EnvironmentFile=%h/.config/copilot-chatgpt/service.env", paths["SERVICE_FILE"].read_text())
+            self.assertIn("EnvironmentFile=-%h/.config/copilot-chatgpt/token-plan.env", paths["SERVICE_FILE"].read_text())
             self.assertIn("gateway_launcher.py", paths["SERVICE_FILE"].read_text())
             self.assertIn("usage_server.py", paths["USAGE_SERVICE"].read_text())
             self.assertTrue((codex / "backup-copilot-chatgpt/config-before-bridge.toml").exists())
+
+    def test_setup_creates_optional_token_plan_env_when_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            codex = root / ".codex"
+            config = root / ".config/copilot-chatgpt"
+            units = root / ".config/systemd/user"
+            codex.mkdir(parents=True)
+            (config / "github-token").mkdir(parents=True)
+            (codex / "config.toml").write_text('model = "deepseek-flash"\n')
+            catalog = codex / "models.json"
+            catalog.write_text(json.dumps({"models": []}))
+            token = config / "github-token/access-token"
+            token.write_text("test-token")
+            env = config / "service.env"
+            env.write_text("LITELLM_MASTER_KEY=test-key\n")
+            deepseek = config / "deepseek.env"
+            deepseek.write_text("API_GPT_DEEPSEEK=test-key\n")
+            token_plan = config / "token-plan.env"
+            paths = {
+                "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
+                "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
+                "DEEPSEEK_ENV": deepseek, "TOKEN_PLAN_ENV": token_plan,
+                "SERVICE_FILE": units / "copilot-chatgpt.service",
+                "SYNC_SERVICE": units / "copilot-chatgpt-sync.service",
+                "TIMER_FILE": units / "copilot-chatgpt-sync.timer",
+                "USAGE_SERVICE": units / "copilot-chatgpt-usage.service",
+            }
+            with patch.multiple(bridge, IS_MACOS=False, **paths), \
+                 patch.object(bridge, "client_busy", return_value=False), \
+                 patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(bridge, "sync", return_value=True), \
+                 patch.object(bridge, "systemctl"), \
+                 patch.object(bridge, "wait_ready"), \
+                 patch.object(bridge.sys.stdin, "isatty", return_value=False), \
+                 patch.object(bridge.subprocess, "run", return_value=Mock(returncode=0, stderr="")):
+                bridge.setup()
+            self.assertEqual(token_plan.read_text(), "API_GPT_TOKEN_PLAN=\n")
+            self.assertEqual(token_plan.stat().st_mode & 0o777, 0o600)
 
     def test_setup_prompts_when_existing_deepseek_key_is_empty(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -332,10 +445,13 @@ class SetupTests(unittest.TestCase):
             env.write_text("LITELLM_MASTER_KEY=test-key\n")
             deepseek = config / "deepseek.env"
             deepseek.write_text("API_GPT_DEEPSEEK=\n")
+            token_plan = config / "token-plan.env"
+            token_plan.write_text("API_GPT_TOKEN_PLAN=sk-sp-test-key\n")
             paths = {
                 "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
                 "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
-                "DEEPSEEK_ENV": deepseek, "SERVICE_FILE": units / "copilot-chatgpt.service",
+                "DEEPSEEK_ENV": deepseek, "TOKEN_PLAN_ENV": token_plan,
+                "SERVICE_FILE": units / "copilot-chatgpt.service",
                 "SYNC_SERVICE": units / "copilot-chatgpt-sync.service",
                 "TIMER_FILE": units / "copilot-chatgpt-sync.timer",
                 "USAGE_SERVICE": units / "copilot-chatgpt-usage.service",
@@ -364,11 +480,14 @@ class SetupTests(unittest.TestCase):
             env.write_text("LITELLM_MASTER_KEY=test-key\n")
             deepseek = config / "deepseek.env"
             deepseek.write_text("API_GPT_DEEPSEEK=test-key\n")
+            token_plan = config / "token-plan.env"
+            token_plan.write_text("API_GPT_TOKEN_PLAN=sk-sp-test-key\n")
             catalog = codex / "models.json"
             paths = {
                 "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
                 "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
-                "DEEPSEEK_ENV": deepseek, "SERVICE_FILE": units / "copilot-chatgpt.service",
+                "DEEPSEEK_ENV": deepseek, "TOKEN_PLAN_ENV": token_plan,
+                "SERVICE_FILE": units / "copilot-chatgpt.service",
                 "SYNC_SERVICE": units / "copilot-chatgpt-sync.service",
                 "TIMER_FILE": units / "copilot-chatgpt-sync.timer",
                 "USAGE_SERVICE": units / "copilot-chatgpt-usage.service",
@@ -386,11 +505,15 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(doc["model"], "deepseek-flash")
             self.assertEqual(doc["model_catalog_json"], str(catalog))
             entries = {item["slug"]: item for item in json.loads(catalog.read_text())["models"]}
-            self.assertEqual(set(entries), {"deepseek-flash", "deepseek-v4-pro"})
+            token_plan_slugs = {
+                bridge.TOKEN_PLAN_MODEL_PREFIX + slug for slug in bridge.TOKEN_PLAN_MODELS
+            }
+            self.assertEqual(set(entries), {"deepseek-flash", "deepseek-v4-pro"} | token_plan_slugs)
             self.assertEqual(entries["deepseek-flash"]["context_window"], 1048576)
             self.assertEqual(entries["deepseek-flash"]["default_reasoning_level"], "high")
             self.assertEqual(entries["deepseek-flash"]["shell_type"], "shell_command")
             self.assertEqual(entries["deepseek-v4-pro"]["input_modalities"], ["text"])
+            self.assertIn("token-plan-qwen3.8-max", entries)
 
     def test_ensure_codex_catalog_adds_only_missing_deepseek_models(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -408,6 +531,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(entries["deepseek-flash"], {"slug": "deepseek-flash", "display_name": "Keep Me"})
             self.assertIn("deepseek-v4-pro", entries)
             self.assertEqual(entries["deepseek-v4-pro"]["display_name"], "DeepSeek-V4-Pro")
+            self.assertEqual(entries["token-plan-qwen3.8-max"]["display_name"], "Token Plan qwen3.8-max")
 
     def test_ensure_codex_catalog_rejects_invalid_json(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -436,13 +560,16 @@ class SetupTests(unittest.TestCase):
             env.write_text("LITELLM_MASTER_KEY=test-key\n")
             deepseek = config / "deepseek.env"
             deepseek.write_text("API_GPT_DEEPSEEK=test-key\n")
+            token_plan = config / "token-plan.env"
+            token_plan.write_text("API_GPT_TOKEN_PLAN=sk-sp-test-key\n")
             gateway_plist = agents / f"{bridge.GATEWAY_LABEL}.plist"
             sync_plist = agents / f"{bridge.SYNC_LABEL}.plist"
             usage_plist = agents / f"{bridge.USAGE_LABEL}.plist"
             paths = {
                 "HOME": root, "CODEX": codex, "CONFIG": config, "CONFIG_FILE": config / "config.yaml",
                 "CATALOG_FILE": catalog, "TOKEN_FILE": token, "ENV_FILE": env,
-                "DEEPSEEK_ENV": deepseek, "LAUNCH_GATEWAY": gateway_plist,
+                "DEEPSEEK_ENV": deepseek, "TOKEN_PLAN_ENV": token_plan,
+                "LAUNCH_GATEWAY": gateway_plist,
                 "LAUNCH_SYNC": sync_plist, "LAUNCH_USAGE": usage_plist, "LOG_DIR": logs,
             }
             with patch.multiple(bridge, IS_MACOS=True, **paths), \
@@ -463,6 +590,7 @@ class SetupTests(unittest.TestCase):
             command = gateway["ProgramArguments"][2]
             self.assertIn(str(env), command)
             self.assertIn(str(deepseek), command)
+            self.assertIn(str(token_plan), command)
             self.assertIn("gateway_launcher.py", command)
             self.assertIn("--port 41437", command)
             self.assertEqual(sync["Label"], bridge.SYNC_LABEL)

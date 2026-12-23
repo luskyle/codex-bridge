@@ -1,4 +1,4 @@
-"""Render the MCP App dashboard for DeepSeek/Copilot usage and token speed."""
+"""Render the MCP App dashboard for DeepSeek/Token Plan/Copilot usage and token speed."""
 
 from __future__ import annotations
 
@@ -108,6 +108,12 @@ def build_dashboard_html(initial_snapshot: dict, endpoint: str = "http://127.0.0
       <div class="detail" id="ds-detail"></div>
     </article>
     <article class="card">
+      <div class="label">Token Plan 余量</div>
+      <div class="value" id="tp-value">—</div>
+      <div class="progress"><div id="tp-bar"></div></div>
+      <div class="detail" id="tp-detail"></div>
+    </article>
+    <article class="card">
       <div class="label">GitHub Copilot</div>
       <div class="value" id="cp-value">—</div>
       <div class="progress"><div id="cp-bar"></div></div>
@@ -175,6 +181,37 @@ function renderDeepSeek(ds) {{
   const state = ds.available === false ? "账户不可用" : "可用";
   const stale = ds.stale ? " · 使用缓存" : "";
   setText("ds-detail", `${{state}} · 充值 ${{symbol}}${{amount(ds.topped_up)}} · 赠送 ${{symbol}}${{amount(ds.granted)}}${{stale}}`);
+}}
+
+function renderTokenPlan(tp) {{
+  tp = tp || {{}};
+  const bar = document.getElementById("tp-bar");
+  if (!tp.ok) {{
+    const unconfigured = String(tp.error || "").includes("未配置");
+    setValue("tp-value", unconfigured ? "未配置" : "不可用", unconfigured ? "warn" : "bad");
+    setText("tp-detail", tp.error || "无法获取 Token Plan 额度");
+    bar.style.width = "0";
+    return;
+  }}
+  if (!tp.has_quota) {{
+    setValue("tp-value", "无额度数据", "");
+    setText("tp-detail", "控制台未返回额度窗口");
+    bar.style.width = "0";
+    return;
+  }}
+  const percent = Math.max(0, Math.min(100, Number(tp.remaining_percent || 0)));
+  const used = Number(tp.used_percent || 0);
+  const primary = tp.primary || {{}};
+  const cls = percent <= 0 ? "bad" : percent < 15 ? "warn" : "ok";
+  const resetTime = primary.reset_time ? new Date(primary.reset_time) : null;
+  const reset = resetTime && !Number.isNaN(resetTime.getTime())
+    ? ` · 重置 ${{resetTime.toLocaleDateString("zh-CN")}}`
+    : "";
+  const stale = tp.stale ? " · 使用缓存" : "";
+  setValue("tp-value", `Token Plan 剩余 ${{compact(percent)}}%`, cls);
+  setText("tp-detail", `本月已用 ${{compact(used)}}%${{reset}}${{stale}}`);
+  bar.style.width = percent + "%";
+  bar.style.background = cls === "bad" ? "var(--danger)" : cls === "warn" ? "var(--warning)" : "var(--success)";
 }}
 
 function renderCopilot(cp) {{
@@ -257,6 +294,7 @@ function renderTurns(speed) {{
 function render(data, error) {{
   snapshot = data || snapshot || {{}};
   renderDeepSeek(snapshot.deepseek);
+  renderTokenPlan(snapshot.token_plan);
   renderCopilot(snapshot.copilot);
   renderSpeed(snapshot.speed);
   renderTurns(snapshot.speed);

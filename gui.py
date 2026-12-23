@@ -78,6 +78,8 @@ class Status:
     gateway_models: int
     token_ok: bool
     deepseek_key_ok: bool
+    token_plan_key_ok: bool
+    aliyun_access_key_ok: bool
     catalog: list[tuple[str, str, str]]
     default_model: str
     service_installed: bool
@@ -100,6 +102,38 @@ def valid_deepseek_key(key: str) -> bool:
 
 def save_deepseek_key(key: str) -> None:
     bridge.atomic_write(bridge.DEEPSEEK_ENV, "API_GPT_DEEPSEEK=" + key + "\n")
+
+
+def read_token_plan_key() -> str:
+    return bridge.read_env_value(bridge.TOKEN_PLAN_ENV, bridge.TOKEN_PLAN_KEY_ENV)
+
+
+def valid_token_plan_key(key: str) -> bool:
+    return bridge.valid_token_plan_key(key)
+
+
+def save_token_plan_key(key: str) -> None:
+    bridge.write_env_value(bridge.TOKEN_PLAN_ENV, bridge.TOKEN_PLAN_KEY_ENV, key)
+
+
+def read_aliyun_credentials() -> tuple[str, str]:
+    return (
+        bridge.read_env_value(bridge.TOKEN_PLAN_ENV, "ALIBABA_CLOUD_ACCESS_KEY_ID"),
+        bridge.read_env_value(bridge.TOKEN_PLAN_ENV, "ALIBABA_CLOUD_ACCESS_KEY_SECRET"),
+    )
+
+
+def valid_aliyun_credentials(access_key_id: str, access_key_secret: str) -> bool:
+    return (
+        bool(access_key_id)
+        and bool(access_key_secret)
+        and not any(c in access_key_id + access_key_secret for c in "\r\n")
+    )
+
+
+def save_aliyun_credentials(access_key_id: str, access_key_secret: str) -> None:
+    bridge.write_env_value(bridge.TOKEN_PLAN_ENV, "ALIBABA_CLOUD_ACCESS_KEY_ID", access_key_id)
+    bridge.write_env_value(bridge.TOKEN_PLAN_ENV, "ALIBABA_CLOUD_ACCESS_KEY_SECRET", access_key_secret)
 
 
 def read_default_model() -> str:
@@ -158,6 +192,8 @@ class StatusWorker(QThread):
             active = bridge.gateway_active()
             catalog = load_catalog()
             key = read_deepseek_key()
+            token_plan_key = read_token_plan_key()
+            aliyun_access_key_id, aliyun_access_key_secret = read_aliyun_credentials()
             token = bridge.TOKEN_FILE.read_text(encoding="utf-8").strip() if bridge.TOKEN_FILE.exists() else ""
             try:
                 usage_snapshot = usage.usage_snapshot()
@@ -169,6 +205,10 @@ class StatusWorker(QThread):
                     gateway_models=gateway_model_count() if active else 0,
                     token_ok=bool(token),
                     deepseek_key_ok=bool(key) and key != "sk-pending-deepseek-api-key",
+                    token_plan_key_ok=bool(token_plan_key) and bridge.valid_token_plan_key(token_plan_key),
+                    aliyun_access_key_ok=valid_aliyun_credentials(
+                        aliyun_access_key_id, aliyun_access_key_secret
+                    ),
                     catalog=catalog,
                     default_model=read_default_model(),
                     service_installed=bridge.LAUNCH_GATEWAY.exists() if bridge.IS_MACOS else bridge.SERVICE_FILE.exists(),
@@ -238,8 +278,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Codex Bridge")
-        self.resize(1040, 980)
-        self.setMinimumSize(900, 860)
+        self.resize(1040, 1080)
+        self.setMinimumSize(900, 940)
         self.status: Status | None = None
         self.busy = False
         self._status_worker: StatusWorker | None = None
@@ -269,7 +309,7 @@ class MainWindow(QMainWindow):
         title_box.setSpacing(2)
         title = QLabel("Codex Bridge")
         title.setObjectName("title")
-        subtitle = QLabel("本地网关 · DeepSeek 与 GitHub Copilot")
+        subtitle = QLabel("本地网关 · DeepSeek、Token Plan 与 GitHub Copilot")
         subtitle.setObjectName("subtitle")
         title_box.addWidget(title)
         title_box.addWidget(subtitle)
@@ -290,17 +330,30 @@ class MainWindow(QMainWindow):
         self.card_gateway = StatusCard("本地网关")
         self.card_copilot = StatusCard("GitHub Copilot 授权")
         self.card_key = StatusCard("DeepSeek API Key")
+        self.card_token_plan_key = StatusCard("Token Plan API Key")
         self.card_catalog = StatusCard("模型目录")
-        for index, card in enumerate((self.card_gateway, self.card_copilot, self.card_key, self.card_catalog)):
+        for index, card in enumerate((
+            self.card_gateway,
+            self.card_copilot,
+            self.card_key,
+            self.card_token_plan_key,
+            self.card_catalog,
+        )):
             cards.addWidget(card, 0, index)
         root.addLayout(cards)
 
         usage_row = QHBoxLayout()
         usage_row.setSpacing(12)
         self.card_deepseek = StatusCard("DeepSeek 余额")
+        self.card_token_plan_quota = StatusCard("Token Plan 余量")
         self.card_copilot_quota = StatusCard("GitHub Copilot 余量")
         self.card_speed = StatusCard("Token 速度")
-        for card in (self.card_deepseek, self.card_copilot_quota, self.card_speed):
+        for card in (
+            self.card_deepseek,
+            self.card_token_plan_quota,
+            self.card_copilot_quota,
+            self.card_speed,
+        ):
             usage_row.addWidget(card, 1)
         root.addLayout(usage_row)
 
@@ -361,6 +414,38 @@ class MainWindow(QMainWindow):
         key_layout.addWidget(key_hint)
         root.addWidget(key_box)
 
+        token_plan_box = QGroupBox("阿里云百炼 Token Plan（个人版）")
+        token_plan_layout = QVBoxLayout(token_plan_box)
+        token_plan_row = QHBoxLayout()
+        self.token_plan_key_input = QLineEdit()
+        self.token_plan_key_input.setEchoMode(QLineEdit.Password)
+        self.token_plan_key_input.setPlaceholderText("输入 Token Plan 个人版 API key（sk-sp-...）")
+        token_plan_row.addWidget(self.token_plan_key_input, 1)
+        self.save_token_plan_key_btn = QPushButton("保存 API Key")
+        self.save_token_plan_key_btn.setObjectName("primary")
+        token_plan_row.addWidget(self.save_token_plan_key_btn)
+        token_plan_layout.addLayout(token_plan_row)
+        access_key_row = QHBoxLayout()
+        self.aliyun_access_key_id_input = QLineEdit()
+        self.aliyun_access_key_id_input.setPlaceholderText("阿里云 AccessKey ID（用于查询余量，可选）")
+        access_key_row.addWidget(self.aliyun_access_key_id_input, 1)
+        self.aliyun_access_key_secret_input = QLineEdit()
+        self.aliyun_access_key_secret_input.setEchoMode(QLineEdit.Password)
+        self.aliyun_access_key_secret_input.setPlaceholderText("AccessKey Secret")
+        access_key_row.addWidget(self.aliyun_access_key_secret_input, 1)
+        self.save_aliyun_key_btn = QPushButton("保存 AccessKey")
+        access_key_row.addWidget(self.save_aliyun_key_btn)
+        token_plan_layout.addLayout(access_key_row)
+        token_plan_hint = QLabel(
+            "API Key 和 AccessKey 仅保存在仅当前用户可读的 ~/.config/copilot-chatgpt/token-plan.env 中。"
+            "Token Plan 余量查询使用阿里云 AccessKey 生成临时控制台令牌；官方个人版额度接口要求控制台凭据。"
+            "保存 API Key 后会自动重启网关。"
+        )
+        token_plan_hint.setObjectName("hint")
+        token_plan_hint.setWordWrap(True)
+        token_plan_layout.addWidget(token_plan_hint)
+        root.addWidget(token_plan_box)
+
         log_header = QHBoxLayout()
         log_title = QLabel("运行日志")
         log_title.setObjectName("sectionTitle")
@@ -388,6 +473,8 @@ class MainWindow(QMainWindow):
         self.login_btn.clicked.connect(self.login_copilot)
         self.setup_btn.clicked.connect(self.run_setup)
         self.save_key_btn.clicked.connect(self.save_key)
+        self.save_token_plan_key_btn.clicked.connect(self.save_token_plan_key)
+        self.save_aliyun_key_btn.clicked.connect(self.save_aliyun_credentials)
         self.set_default_btn.clicked.connect(self.set_default_model)
         self.model_combo.currentIndexChanged.connect(self.update_model_button)
         self.open_usage_btn.clicked.connect(self.open_usage_dashboard)
@@ -472,11 +559,26 @@ class MainWindow(QMainWindow):
             "用于 DeepSeek 模型" if status.deepseek_key_ok else "在下方输入 API Key",
             "ok" if status.deepseek_key_ok else "warn",
         )
+        self.card_token_plan_key.set_state(
+            "已配置" if status.token_plan_key_ok else "未配置",
+            "用于 Token Plan 模型" if status.token_plan_key_ok else "可选，在下方输入 API Key",
+            "ok" if status.token_plan_key_ok else "warn",
+        )
         visible = [item for item in status.catalog if item[2] != "hide"]
         if visible:
-            deepseek = sum(1 for slug, _, _ in visible if slug.startswith("deepseek"))
-            copilot = len(visible) - deepseek
-            self.card_catalog.set_state(f"{len(visible)} 个模型", f"DeepSeek {deepseek} · Copilot {copilot}", "ok")
+            token_plan = sum(
+                1 for slug, _, _ in visible if slug.startswith(bridge.TOKEN_PLAN_MODEL_PREFIX)
+            )
+            deepseek = sum(
+                1 for slug, _, _ in visible
+                if not slug.startswith(bridge.TOKEN_PLAN_MODEL_PREFIX) and slug.startswith("deepseek")
+            )
+            copilot = len(visible) - deepseek - token_plan
+            self.card_catalog.set_state(
+                f"{len(visible)} 个模型",
+                f"DeepSeek {deepseek} · Token Plan {token_plan} · Copilot {copilot}",
+                "ok",
+            )
         else:
             self.card_catalog.set_state("缺失", "点击“一键配置 Bridge 与 Codex”", "bad")
 
@@ -484,6 +586,16 @@ class MainWindow(QMainWindow):
             self.key_input.setPlaceholderText("已配置（留空保持不变）")
         else:
             self.key_input.setPlaceholderText("输入 DeepSeek API key（sk-...）")
+        if status.token_plan_key_ok:
+            self.token_plan_key_input.setPlaceholderText("已配置（留空保持不变）")
+        else:
+            self.token_plan_key_input.setPlaceholderText("输入 Token Plan 个人版 API key（sk-sp-...）")
+        if status.aliyun_access_key_ok:
+            self.aliyun_access_key_id_input.setPlaceholderText("AccessKey ID 已配置（留空保持不变）")
+            self.aliyun_access_key_secret_input.setPlaceholderText("AccessKey Secret 已配置（留空保持不变）")
+        else:
+            self.aliyun_access_key_id_input.setPlaceholderText("阿里云 AccessKey ID（用于查询余量，可选）")
+            self.aliyun_access_key_secret_input.setPlaceholderText("AccessKey Secret")
 
         self._apply_usage_cards(status.usage)
 
@@ -527,6 +639,8 @@ class MainWindow(QMainWindow):
         self.login_btn.setEnabled(not self.busy)
         self.setup_btn.setEnabled(not self.busy)
         self.save_key_btn.setEnabled(not self.busy)
+        self.save_token_plan_key_btn.setEnabled(not self.busy)
+        self.save_aliyun_key_btn.setEnabled(not self.busy)
         self.model_combo.setEnabled(not self.busy)
         self.update_model_button()
 
@@ -703,10 +817,72 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "已保存", "DeepSeek API key 已保存。\n\n点击“启动网关”使其生效。")
 
+    def save_token_plan_key(self) -> None:
+        key = self.token_plan_key_input.text().strip()
+        if not key:
+            if read_token_plan_key():
+                self.statusBar().showMessage("Token Plan API key 未更改", 3000)
+            else:
+                QMessageBox.warning(self, "缺少 API Key", "请输入 Token Plan 个人版 API key。")
+            return
+        if not valid_token_plan_key(key):
+            QMessageBox.warning(self, "格式不正确", "Token Plan 个人版 API key 应以 sk-sp- 开头，且不能包含换行。")
+            return
+        try:
+            save_token_plan_key(key)
+        except OSError as error:
+            QMessageBox.critical(self, "保存失败", f"无法写入 Token Plan API key：{error}")
+            return
+        self.token_plan_key_input.clear()
+        self.append_log("Token Plan API key 已保存。")
+        active = bool(self.status and self.status.gateway_active)
+        self.refresh_status()
+        if active:
+            self.run_action(["restart"], "重启网关以应用新的 Token Plan API key")
+        else:
+            QMessageBox.information(self, "已保存", "Token Plan API key 已保存。\n\n点击“启动网关”使其生效。")
+
+    def save_aliyun_credentials(self) -> None:
+        access_key_id = self.aliyun_access_key_id_input.text().strip()
+        access_key_secret = self.aliyun_access_key_secret_input.text().strip()
+        if not access_key_id and not access_key_secret:
+            if all(read_aliyun_credentials()):
+                self.statusBar().showMessage("阿里云 AccessKey 未更改", 3000)
+            else:
+                QMessageBox.warning(self, "缺少 AccessKey", "请输入阿里云 AccessKey ID 和 AccessKey Secret。")
+            return
+        if not valid_aliyun_credentials(access_key_id, access_key_secret):
+            QMessageBox.warning(
+                self,
+                "格式不正确",
+                "请同时填写阿里云 AccessKey ID 和 AccessKey Secret，且不能包含换行。",
+            )
+            return
+        try:
+            save_aliyun_credentials(access_key_id, access_key_secret)
+        except OSError as error:
+            QMessageBox.critical(self, "保存失败", f"无法写入阿里云 AccessKey：{error}")
+            return
+        self.aliyun_access_key_id_input.clear()
+        self.aliyun_access_key_secret_input.clear()
+        self.append_log("阿里云 AccessKey 已保存，用于查询 Token Plan 余量。")
+        self.refresh_status()
+        self.statusBar().showMessage("阿里云 AccessKey 已保存", 3000)
+
     def set_default_model(self) -> None:
         slug = self.model_combo.currentData()
         if not isinstance(slug, str) or not slug:
             return
+        if slug.startswith(bridge.TOKEN_PLAN_MODEL_PREFIX) and not (
+            self.status and self.status.token_plan_key_ok
+        ):
+            answer = QMessageBox.question(
+                self,
+                "Token Plan API Key 未配置",
+                "所选 Token Plan 模型需要 Token Plan 个人版 API key，当前尚未配置。\n\n仍然设为默认模型吗？",
+            )
+            if answer != QMessageBox.Yes:
+                return
         if slug.startswith("deepseek") and not (self.status and self.status.deepseek_key_ok):
             answer = QMessageBox.question(
                 self,
@@ -751,6 +927,7 @@ class MainWindow(QMainWindow):
     def _apply_usage_cards(self, snapshot: dict | None) -> None:
         data = snapshot if isinstance(snapshot, dict) else {}
         deepseek = data.get("deepseek") or {}
+        token_plan = data.get("token_plan") or {}
         copilot = data.get("copilot") or {}
         speed = data.get("speed")
         if deepseek.get("ok"):
@@ -760,6 +937,33 @@ class MainWindow(QMainWindow):
             self.card_deepseek.set_state(usage.deepseek_summary(deepseek), usage.deepseek_detail(deepseek), state)
         else:
             self.card_deepseek.set_state("不可用", usage.deepseek_detail(deepseek), "bad")
+
+        if token_plan.get("ok"):
+            if not token_plan.get("has_quota"):
+                state = "idle"
+            else:
+                remaining = usage._to_float(token_plan.get("remaining_percent"))
+                if remaining <= 0:
+                    state = "bad"
+                elif remaining < 15:
+                    state = "warn"
+                else:
+                    state = "ok"
+            if token_plan.get("stale"):
+                state = "warn"
+            self.card_token_plan_quota.set_state(
+                usage.token_plan_summary(token_plan),
+                usage.token_plan_detail(token_plan),
+                state,
+            )
+        else:
+            error = str(token_plan.get("error") or "")
+            state = "warn" if "未配置" in error else "bad"
+            self.card_token_plan_quota.set_state(
+                "未配置" if "未配置" in error else "不可用",
+                usage.token_plan_detail(token_plan),
+                state,
+            )
 
         if copilot.get("ok"):
             premium = copilot.get("premium") or {}

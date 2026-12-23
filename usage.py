@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
+import hmac
 import json
+import math
 import os
+import re
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 import system_proxy
@@ -16,16 +22,39 @@ import system_proxy
 HOME = Path.home()
 CONFIG = HOME / ".config" / "copilot-chatgpt"
 DEEPSEEK_ENV = CONFIG / "deepseek.env"
+TOKEN_PLAN_ENV = CONFIG / "token-plan.env"
 TOKEN_FILE = CONFIG / "github-token" / "access-token"
 CACHE_FILE = CONFIG / "usage-cache.json"
 SESSIONS = HOME / ".codex" / "sessions"
 
 DEEPSEEK_URL = "https://api.deepseek.com/user/balance"
 COPILOT_USER_URL = "https://api.github.com/copilot_internal/user"
+TOKEN_PLAN_TOKEN_URL = "https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/cli/generateAccessToken"
+TOKEN_PLAN_TOKEN_HOST = "modelstudio.cn-beijing.aliyuncs.com"
+TOKEN_PLAN_TOKEN_PATH = "/modelstudio/cli/generateAccessToken"
+TOKEN_PLAN_TOKEN_ACTION = "GenerateCLIAccessToken"
+TOKEN_PLAN_TOKEN_VERSION = "2026-02-10"
+TOKEN_PLAN_USAGE_API = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage"
+TOKEN_PLAN_GATEWAY_URL = "https://bailian-cs.console.aliyun.com/cli/api.json"
+TOKEN_PLAN_WINDOW_PATTERN = re.compile(r"^per(\d+)(Hour|Day|Week|Month)(Percentage|ResetTime)$")
+TOKEN_PLAN_UNIT_HOURS = {"Hour": 1, "Day": 24, "Week": 24 * 7, "Month": 24 * 30}
+TOKEN_PLAN_ERROR_HINTS = {
+    "BailianGateway.Team.NotAuthorised": (
+        "RAM 子账号没有 Token Plan/百炼控制台团队权限："
+        "请在 RAM 授予 AliyunTokenPlanReadOnlyAccess、AliyunBSSReadOnlyAccess，"
+        "并在百炼控制台账号管理中分配管理员或订阅套餐权限，或改用主账号 AccessKey"
+    ),
+    "BailianGateway.Workspace.NotAuthorised": (
+        "RAM 子账号没有业务空间权限：请由主账号或管理员为该子账号开通对应业务空间权限"
+    ),
+}
 BALANCE_TTL = 60
 QUOTA_TTL = 60
+TOKEN_PLAN_TTL = 60
 ERROR_TTL = 15
 HTTP_TIMEOUT = 2.5
+TOKEN_PLAN_HTTP_TIMEOUT = 3.0
+TOKEN_PLAN_FUTURE_TIMEOUT = TOKEN_PLAN_HTTP_TIMEOUT * 2 + 1.5
 
 PLAN_NAMES = {
     "individual_max": "Copilot Max",
@@ -37,6 +66,12 @@ PLAN_NAMES = {
 }
 
 _LOCK = threading.Lock()
+_TOKEN_PLAN_TOKEN_LOCK = threading.Lock()
+_TOKEN_PLAN_TOKEN_CACHE: tuple[str, str] | None = None
+
+
+class TokenPlanAuthError(RuntimeError):
+    pass
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -116,7 +151,7 @@ def _cached_section(name: str, fetcher, ttl: int, error_ttl: int = ERROR_TTL) ->
         return data
 
 
-def _open(request: urllib.request.Request):
+def _open(request: urllib.request.Request, timeout: float = HTTP_TIMEOUT):
     settings = system_proxy.apply_to_environ()
     proxies: dict[str, str] = {}
     for scheme in ("http", "https"):
@@ -124,7 +159,7 @@ def _open(request: urllib.request.Request):
         if value:
             proxies[scheme] = value
     opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
-    return opener.open(request, timeout=HTTP_TIMEOUT)
+    return opener.open(request, timeout=timeout)
 
 
 def _fetch_deepseek_balance() -> dict:
@@ -202,6 +237,309 @@ def _fetch_copilot_quota() -> dict:
         "chat": chat,
         "completions": completions,
     }
+
+
+def _read_env_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        entry = line.strip()
+        if not entry or entry.startswith("#") or "=" not in entry:
+            continue
+        name, _, value = entry.partition("=")
+        values[name.strip()] = value.strip().strip("\"'")
+    return values
+
+
+def _token_plan_console_token() -> str:
+    token_names = ("TOKEN_PLAN_CONSOLE_ACCESS_TOKEN", "BAILIAN_CONSOLE_ACCESS_TOKEN")
+    for name in token_names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    values = _read_env_file(TOKEN_PLAN_ENV)
+    for name in token_names:
+        value = values.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _token_plan_credentials() -> dict[str, str]:
+    values = _read_env_file(TOKEN_PLAN_ENV)
+    sources = (
+        ("BAILIAN_ACCESS_KEY_ID", "BAILIAN_ACCESS_KEY_SECRET", "BAILIAN_SECURITY_TOKEN"),
+        (
+            "ALIBABA_CLOUD_ACCESS_KEY_ID",
+            "ALIBABA_CLOUD_ACCESS_KEY_SECRET",
+            "ALIBABA_CLOUD_SECURITY_TOKEN",
+        ),
+    )
+    for id_name, secret_name, token_name in sources:
+        access_key_id = os.environ.get(id_name, "").strip()
+        access_key_secret = os.environ.get(secret_name, "").strip()
+        if access_key_id and access_key_secret:
+            return {
+                "access_key_id": access_key_id,
+                "access_key_secret": access_key_secret,
+                "security_token": os.environ.get(token_name, "").strip(),
+            }
+        access_key_id = values.get(id_name, "").strip()
+        access_key_secret = values.get(secret_name, "").strip()
+        if access_key_id and access_key_secret:
+            return {
+                "access_key_id": access_key_id,
+                "access_key_secret": access_key_secret,
+                "security_token": values.get(token_name, "").strip(),
+            }
+    return {}
+
+
+def _sha256_hex(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _acs3_headers(
+    access_key_id: str,
+    access_key_secret: str,
+    action: str,
+    version: str,
+    host: str,
+    pathname: str,
+    body: str = "",
+    method: str = "POST",
+    query_string: str = "",
+    content_type: str = "application/json",
+    security_token: str = "",
+    date: str | None = None,
+    nonce: str | None = None,
+) -> dict[str, str]:
+    date = date or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    nonce = nonce or str(uuid.uuid4())
+    hashed_body = _sha256_hex(body)
+    headers = {
+        "host": host,
+        "x-acs-action": action,
+        "x-acs-version": version,
+        "x-acs-date": date,
+        "x-acs-signature-nonce": nonce,
+        "x-acs-content-sha256": hashed_body,
+        "content-type": content_type,
+    }
+    if security_token:
+        headers["x-acs-security-token"] = security_token
+    signed_keys = sorted(
+        key for key in headers if key in ("host", "content-type") or key.startswith("x-acs-")
+    )
+    canonical_headers = "".join(f"{key}:{headers[key]}\n" for key in signed_keys)
+    signed_headers = ";".join(signed_keys)
+    canonical_request = "\n".join(
+        [method, pathname, query_string, canonical_headers, signed_headers, hashed_body]
+    )
+    string_to_sign = "ACS3-HMAC-SHA256\n" + _sha256_hex(canonical_request)
+    signature = hmac.new(
+        access_key_secret.encode("utf-8"), string_to_sign.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    headers["authorization"] = (
+        f"ACS3-HMAC-SHA256 Credential={access_key_id},"
+        f"SignedHeaders={signed_headers},Signature={signature}"
+    )
+    return headers
+
+
+def _generate_token_plan_console_token(credentials: dict[str, str]) -> str:
+    headers = _acs3_headers(
+        credentials["access_key_id"],
+        credentials["access_key_secret"],
+        TOKEN_PLAN_TOKEN_ACTION,
+        TOKEN_PLAN_TOKEN_VERSION,
+        TOKEN_PLAN_TOKEN_HOST,
+        TOKEN_PLAN_TOKEN_PATH,
+        security_token=credentials.get("security_token", ""),
+    )
+    request = urllib.request.Request(
+        TOKEN_PLAN_TOKEN_URL, data=b"", headers=headers, method="POST"
+    )
+    with _open(request, timeout=TOKEN_PLAN_HTTP_TIMEOUT) as response:
+        data = json.load(response)
+    if not isinstance(data, dict) or data.get("Success") is False:
+        code = data.get("Code") if isinstance(data, dict) else ""
+        message = data.get("Message") if isinstance(data, dict) else "响应格式无效"
+        raise RuntimeError(f"生成阿里云 CLI 令牌失败：{code or message}")
+    token = data.get("cliAccessToken")
+    if not isinstance(token, str) or not token.strip():
+        raise RuntimeError("生成阿里云 CLI 令牌失败：响应缺少 cliAccessToken")
+    return token.strip()
+
+
+def _get_token_plan_console_token(force: bool = False) -> str:
+    global _TOKEN_PLAN_TOKEN_CACHE
+    direct = _token_plan_console_token()
+    if direct:
+        return direct
+    credentials = _token_plan_credentials()
+    if not credentials:
+        raise RuntimeError("未配置阿里云 AccessKey，无法查询 Token Plan 余量")
+    fingerprint = hashlib.sha256(
+        (credentials["access_key_id"] + ":" + credentials["access_key_secret"]).encode("utf-8")
+    ).hexdigest()[:16]
+    with _TOKEN_PLAN_TOKEN_LOCK:
+        if not force and _TOKEN_PLAN_TOKEN_CACHE and _TOKEN_PLAN_TOKEN_CACHE[0] == fingerprint:
+            return _TOKEN_PLAN_TOKEN_CACHE[1]
+    token = _generate_token_plan_console_token(credentials)
+    with _TOKEN_PLAN_TOKEN_LOCK:
+        _TOKEN_PLAN_TOKEN_CACHE = (fingerprint, token)
+    return token
+
+
+def _console_failure_code(response: object) -> str | None:
+    if not isinstance(response, dict):
+        return None
+    outer = response.get("data")
+    if isinstance(outer, dict) and outer.get("success") is False:
+        return str(outer.get("errorCode") or outer.get("errorMsg") or "Token Plan 控制台请求失败")
+    if isinstance(outer, dict):
+        data_v2 = outer.get("DataV2")
+        if isinstance(data_v2, dict):
+            for layer in (data_v2, data_v2.get("data")):
+                if isinstance(layer, dict) and layer.get("success") is False:
+                    return str(
+                        layer.get("errorCode")
+                        or layer.get("message")
+                        or layer.get("errorMsg")
+                        or "Token Plan 控制台请求失败"
+                    )
+    return None
+
+
+def _token_plan_console_request(token: str) -> dict:
+    api = TOKEN_PLAN_USAGE_API
+    params = json.dumps(
+        {
+            "Api": api,
+            "V": "1.0",
+            "Data": {
+                "cornerstoneParam": {
+                    "protocol": "V2",
+                    "console": "ONE_CONSOLE",
+                    "productCode": "p_efm",
+                    "switchUserType": 3,
+                    "consoleSite": "BAILIAN_ALIYUN",
+                }
+            },
+        },
+        separators=(",", ":"),
+    )
+    body = urllib.parse.urlencode({"params": params, "region": "cn-beijing"}).encode("utf-8")
+    query = urllib.parse.urlencode(
+        {"action": "BroadScopeAspnGateway", "product": "sfm_bailian", "api": api}
+    )
+    request = urllib.request.Request(
+        TOKEN_PLAN_GATEWAY_URL + "?" + query,
+        data=body,
+        headers={
+            "Accept": "*/*",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Authorization": "Bearer " + token,
+        },
+        method="POST",
+    )
+    with _open(request, timeout=TOKEN_PLAN_HTTP_TIMEOUT) as response:
+        data = json.load(response)
+    failure = _console_failure_code(data)
+    if failure:
+        if "NotLogined" in failure or "Login" in failure:
+            raise TokenPlanAuthError(failure)
+        hint = TOKEN_PLAN_ERROR_HINTS.get(failure)
+        if hint:
+            raise RuntimeError(f"{hint}（{failure}）")
+        raise RuntimeError(failure)
+    if not isinstance(data, dict):
+        raise RuntimeError("Token Plan 控制台返回了无效响应")
+    return data
+
+
+def _find_usage_payload(value: object) -> dict | None:
+    if isinstance(value, dict):
+        if any(isinstance(key, str) and TOKEN_PLAN_WINDOW_PATTERN.match(key) for key in value):
+            return value
+        for child in value.values():
+            found = _find_usage_payload(child)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_usage_payload(child)
+            if found is not None:
+                return found
+    return None
+
+
+def _token_plan_windows(response: object) -> list[dict]:
+    payload = _find_usage_payload(response)
+    if payload is None:
+        return []
+    windows: dict[str, dict] = {}
+    for field, value in payload.items():
+        if not isinstance(field, str):
+            continue
+        match = TOKEN_PLAN_WINDOW_PATTERN.match(field)
+        if not match or isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        number = float(value)
+        if not math.isfinite(number):
+            continue
+        count, unit, kind = match.groups()
+        key = f"per{count}{unit}"
+        window = windows.setdefault(key, {"key": key, "count": int(count), "unit": unit})
+        if kind == "Percentage":
+            window["used_percent"] = round(number * 100, 1)
+        else:
+            window["reset_time"] = int(number)
+    result = sorted(
+        windows.values(),
+        key=lambda window: (window["count"] * TOKEN_PLAN_UNIT_HOURS[window["unit"]], window["key"]),
+    )
+    for window in result:
+        if "used_percent" in window:
+            window["remaining_percent"] = round(max(0.0, 100.0 - window["used_percent"]), 1)
+    return result
+
+
+def _fetch_token_plan_usage() -> dict:
+    global _TOKEN_PLAN_TOKEN_CACHE
+    response: dict | None = None
+    for attempt in range(2):
+        token = _get_token_plan_console_token(force=attempt > 0)
+        try:
+            response = _token_plan_console_request(token)
+            break
+        except TokenPlanAuthError:
+            with _TOKEN_PLAN_TOKEN_LOCK:
+                _TOKEN_PLAN_TOKEN_CACHE = None
+            if attempt == 1:
+                raise RuntimeError("百炼控制台登录已失效") from None
+    windows = _token_plan_windows(response)
+    primary = next((window for window in windows if window["key"] == "per1Month"), None)
+    if primary is None:
+        candidates = [window for window in windows if "used_percent" in window]
+        if candidates:
+            primary = max(
+                candidates,
+                key=lambda window: window["count"] * TOKEN_PLAN_UNIT_HOURS[window["unit"]],
+            )
+    data: dict = {"has_quota": bool(primary and "used_percent" in primary), "windows": windows}
+    if primary is not None:
+        data["primary"] = primary
+    if data["has_quota"]:
+        data["used_percent"] = primary["used_percent"]
+        data["remaining_percent"] = primary["remaining_percent"]
+        if "reset_time" in primary:
+            data["reset_time"] = primary["reset_time"]
+    return data
 
 
 def _session_files(limit: int = 30) -> list[Path]:
@@ -331,14 +669,18 @@ def cached_snapshot(thread_id: str | None = None) -> dict:
         "fetched_at": time.time(),
         "deepseek": _cached_only("deepseek"),
         "copilot": _cached_only("copilot"),
+        "token_plan": _cached_only("token_plan"),
         "speed": get_speed(thread_id),
     }
 
 
 def usage_snapshot(thread_id: str | None = None) -> dict:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         deepseek_future = pool.submit(_cached_section, "deepseek", _fetch_deepseek_balance, BALANCE_TTL)
         copilot_future = pool.submit(_cached_section, "copilot", _fetch_copilot_quota, QUOTA_TTL)
+        token_plan_future = pool.submit(
+            _cached_section, "token_plan", _fetch_token_plan_usage, TOKEN_PLAN_TTL
+        )
         try:
             deepseek = deepseek_future.result(timeout=HTTP_TIMEOUT + 1.5)
         except Exception as error:
@@ -347,10 +689,15 @@ def usage_snapshot(thread_id: str | None = None) -> dict:
             copilot = copilot_future.result(timeout=HTTP_TIMEOUT + 1.5)
         except Exception as error:
             copilot = {"ok": False, "error": str(error)[:300]}
+        try:
+            token_plan = token_plan_future.result(timeout=TOKEN_PLAN_FUTURE_TIMEOUT)
+        except Exception as error:
+            token_plan = {"ok": False, "error": str(error)[:300]}
     return {
         "fetched_at": time.time(),
         "deepseek": deepseek,
         "copilot": copilot,
+        "token_plan": token_plan,
         "speed": get_speed(thread_id),
     }
 
@@ -419,6 +766,63 @@ def copilot_detail(copilot: dict | None) -> str:
     entitlement = _to_float(premium.get("entitlement"))
     remaining = _to_float(premium.get("remaining_credits"))
     return f"已用 {used:g}/{entitlement:g} · 剩余 {remaining:g}{reset}{stale}"
+
+
+def _format_percent(value: float) -> str:
+    rounded = round(value, 1)
+    if rounded == int(rounded):
+        return f"{int(rounded)}%"
+    return f"{rounded:.1f}%"
+
+
+def _token_plan_window_label(window: dict) -> str:
+    count = window.get("count")
+    unit = window.get("unit")
+    if count == 1 and unit == "Month":
+        return "本月"
+    if count == 1 and unit == "Week":
+        return "本周"
+    if count == 1 and unit == "Day":
+        return "今日"
+    if unit == "Hour":
+        return f"{count} 小时"
+    if unit == "Day":
+        return f"{count} 天"
+    if unit == "Week":
+        return f"{count} 周"
+    return f"{count} 个月"
+
+
+def token_plan_summary(token_plan: dict | None) -> str:
+    if not isinstance(token_plan, dict):
+        return "Token Plan 未知"
+    if not token_plan.get("ok"):
+        if "未配置" in str(token_plan.get("error") or ""):
+            return "Token Plan 未配置"
+        return "Token Plan 不可用"
+    if not token_plan.get("has_quota"):
+        return "Token Plan 无额度数据"
+    return f"Token Plan 剩余 {_format_percent(_to_float(token_plan.get('remaining_percent')))}"
+
+
+def token_plan_detail(token_plan: dict | None) -> str:
+    if not isinstance(token_plan, dict) or not token_plan.get("ok"):
+        return str((token_plan or {}).get("error") or "点击刷新重试")
+    if not token_plan.get("has_quota"):
+        return "控制台未返回额度窗口"
+    primary = token_plan.get("primary") or {}
+    if not isinstance(primary, dict):
+        primary = {}
+    parts = [
+        f"{_token_plan_window_label(primary)}已用 "
+        f"{_format_percent(_to_float(primary.get('used_percent')))}"
+    ]
+    reset_time = primary.get("reset_time")
+    if isinstance(reset_time, (int, float)) and reset_time > 0:
+        parts.append("重置 " + time.strftime("%Y-%m-%d", time.localtime(reset_time / 1000)))
+    if token_plan.get("stale"):
+        parts.append("缓存")
+    return " · ".join(parts)
 
 
 def speed_value(speed: dict | None) -> str:

@@ -66,6 +66,52 @@ class GuiHelperTests(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match.groups(), ("https://github.com/login/device", "ABCD-1234"))
 
+    def test_speed_series_seeds_recent_and_appends_live_samples(self):
+        series = gui.SpeedSeries(limit=4)
+        snapshot = {
+            "speed": {
+                "recent": [
+                    {"completed_at": 1000, "tokens_per_second": 40.0},
+                    {"completed_at": 1010, "tokens_per_second": 60.0},
+                ],
+                "latest": {"completed_at": 1010, "tokens_per_second": 60.0},
+            }
+        }
+        self.assertTrue(series.update(snapshot, now=1020))
+        self.assertEqual(series.points(), [(1000.0, 40.0), (1010.0, 60.0), (1020.0, 60.0)])
+        self.assertTrue(series.update(snapshot, now=1030))
+        self.assertTrue(series.update(snapshot, now=1040))
+        self.assertEqual(
+            series.points(),
+            [(1010.0, 60.0), (1020.0, 60.0), (1030.0, 60.0), (1040.0, 60.0)],
+        )
+        self.assertFalse(series.update({"speed": None}, now=1050))
+        self.assertFalse(series.update(None, now=1050))
+        self.assertEqual(series.points()[-1], (1040.0, 60.0))
+
+    def test_speed_series_ignores_invalid_measurements(self):
+        series = gui.SpeedSeries()
+        self.assertFalse(series.update({}, now=100))
+        self.assertFalse(
+            series.update(
+                {
+                    "speed": {
+                        "recent": [{"completed_at": "bad", "tokens_per_second": 10}],
+                        "latest": {"tokens_per_second": None},
+                    }
+                },
+                now=100,
+            )
+        )
+        self.assertEqual(series.points(), [])
+
+    def test_nice_ceiling_rounds_up(self):
+        self.assertEqual(gui._nice_ceiling(0), 10.0)
+        self.assertEqual(gui._nice_ceiling(7), 10.0)
+        self.assertEqual(gui._nice_ceiling(12), 20.0)
+        self.assertEqual(gui._nice_ceiling(51), 100.0)
+        self.assertEqual(gui._nice_ceiling(120), 200.0)
+
     def test_load_catalog_handles_invalid_entries(self):
         with tempfile.TemporaryDirectory() as directory:
             catalog = Path(directory) / "models.json"

@@ -6,6 +6,7 @@ import concurrent.futures
 import hashlib
 import hmac
 import json
+from datetime import datetime
 import math
 import os
 import re
@@ -25,6 +26,7 @@ DEEPSEEK_ENV = CONFIG / "deepseek.env"
 TOKEN_PLAN_ENV = CONFIG / "token-plan.env"
 TOKEN_FILE = CONFIG / "github-token" / "access-token"
 CACHE_FILE = CONFIG / "usage-cache.json"
+LIVE_SPEED_FILE = CONFIG / "live-speed.json"
 SESSIONS = HOME / ".codex" / "sessions"
 
 DEEPSEEK_URL = "https://api.deepseek.com/user/balance"
@@ -55,6 +57,7 @@ ERROR_TTL = 15
 HTTP_TIMEOUT = 2.5
 TOKEN_PLAN_HTTP_TIMEOUT = 3.0
 TOKEN_PLAN_FUTURE_TIMEOUT = TOKEN_PLAN_HTTP_TIMEOUT * 2 + 1.5
+LIVE_SPEED_MAX_AGE = 5.0
 
 PLAN_NAMES = {
     "individual_max": "Copilot Max",
@@ -542,6 +545,133 @@ def _fetch_token_plan_usage() -> dict:
     return data
 
 
+def _parse_timestamp(value: object) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _tail_lines(path: Path, size: int = 262144) -> list[str]:
+    try:
+        with path.open("rb") as file:
+            file.seek(0, os.SEEK_END)
+            end = file.tell()
+            start = max(0, end - size)
+            file.seek(start)
+            data = file.read()
+    except OSError:
+        return []
+    lines = data.decode("utf-8", "replace").splitlines()
+    if start > 0 and lines:
+        lines = lines[1:]
+    return lines
+
+
+def live_token_counter(thread_id: str | None = None) -> dict | None:
+    """Return the latest cumulative output token count from the newest session file."""
+    files = _session_files(limit=10 if thread_id else 3)
+    candidates: list[Path] = []
+    if thread_id:
+        candidates = [path for path in files if thread_id in path.name]
+        if not candidates:
+            for path in files[:10]:
+                try:
+                    with path.open(encoding="utf-8", errors="replace") as file:
+                        first = file.readline()
+                except OSError:
+                    continue
+                if thread_id in first:
+                    candidates = [path]
+                    break
+    if not candidates:
+        candidates = files
+    for path in candidates:
+        latest = None
+        for line in _tail_lines(path):
+            if '"token_usage_record"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            payload = event.get("payload") or {}
+            usage = payload.get("thread_token_usage") or {}
+            tokens = usage.get("output_tokens")
+            if isinstance(tokens, bool) or not isinstance(tokens, (int, float)) or tokens < 0:
+                continue
+            latest = {
+                "tokens": int(tokens),
+                "timestamp": _parse_timestamp(event.get("timestamp")),
+                "model": str(payload.get("model") or ""),
+                "session_file": path.name,
+            }
+        if latest is not None:
+            return latest
+    return None
+
+
+class LiveSpeedSampler:
+    """Compute live output token speed from cumulative counter deltas over a rolling window."""
+
+    def __init__(self, window: float = 10.0) -> None:
+        self.window = window
+        self._session: str | None = None
+        self._samples: list[tuple[float, int]] = []
+
+    def reset(self) -> None:
+        self._session = None
+        self._samples = []
+
+    def update(self, counter: dict | None, now: float | None = None) -> float | None:
+        if not isinstance(counter, dict):
+            return None
+        tokens = counter.get("tokens")
+        if isinstance(tokens, bool) or not isinstance(tokens, (int, float)) or tokens < 0:
+            return None
+        now = float(time.time() if now is None else now)
+        session = str(counter.get("session_file") or "")
+        if session != self._session:
+            self._session = session
+            self._samples = [(now, int(tokens))]
+            return 0.0
+        if self._samples and int(tokens) < self._samples[-1][1]:
+            self._samples = [(now, int(tokens))]
+            return 0.0
+        self._samples.append((now, int(tokens)))
+        cutoff = now - self.window
+        while len(self._samples) > 2 and self._samples[1][0] <= cutoff:
+            self._samples.pop(0)
+        base_time, base_tokens = self._samples[0]
+        elapsed = now - base_time
+        if elapsed <= 0:
+            return 0.0
+        return max(0.0, (int(tokens) - base_tokens) / elapsed)
+
+
+_LIVE_LOCK = threading.Lock()
+_LIVE_SAMPLER = LiveSpeedSampler()
+
+
+def live_speed(thread_id: str | None = None, now: float | None = None) -> dict | None:
+    counter = live_token_counter(thread_id)
+    if counter is None:
+        return None
+    with _LIVE_LOCK:
+        speed = _LIVE_SAMPLER.update(counter, now=now)
+    if speed is None:
+        return None
+    return {
+        "tokens_per_second": round(speed, 1),
+        "tokens": counter["tokens"],
+        "model": counter.get("model") or "",
+        "updated_at": counter.get("timestamp"),
+        "sampled_at": float(time.time() if now is None else now),
+    }
+
+
 def _session_files(limit: int = 30) -> list[Path]:
     if not SESSIONS.exists():
         return []
@@ -619,9 +749,18 @@ def _parse_session_file(path: Path) -> list[dict]:
 
 
 def get_speed(thread_id: str | None = None, limit: int = 5) -> dict | None:
+    live = _monitor_live_speed() or live_speed(thread_id)
     files = _session_files()
     if not files:
-        return None
+        if live is None:
+            return None
+        return {
+            "thread_id": thread_id,
+            "session_file": None,
+            "latest": None,
+            "recent": [],
+            "live": live,
+        }
     target = None
     if thread_id:
         target = next((path for path in files if thread_id in path.name), None)
@@ -640,17 +779,77 @@ def get_speed(thread_id: str | None = None, limit: int = 5) -> dict | None:
             if _parse_session_file(path):
                 target = path
                 break
-    if target is None:
-        return None
-    metrics = _parse_session_file(target)
+    metrics = _parse_session_file(target) if target is not None else []
     if not metrics:
-        return None
+        if live is None:
+            return None
+        return {
+            "thread_id": thread_id,
+            "session_file": target.name if target is not None else None,
+            "latest": None,
+            "recent": [],
+            "live": live,
+        }
     recent = metrics[-limit:]
     return {
         "thread_id": thread_id,
         "session_file": target.name,
         "latest": recent[-1],
         "recent": recent,
+        "live": live,
+    }
+
+
+def read_live_speed(max_age: float = LIVE_SPEED_MAX_AGE) -> dict | None:
+    """Read the rolling series written by speed_monitor.py in the gateway process."""
+    try:
+        data = json.loads(LIVE_SPEED_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    updated = data.get("updated_at")
+    if isinstance(updated, bool) or not isinstance(updated, (int, float)):
+        return None
+    series: list[tuple[float, float]] = []
+    for point in data.get("series") or []:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            continue
+        ts, value = point
+        if isinstance(ts, bool) or isinstance(value, bool):
+            continue
+        if isinstance(ts, (int, float)) and isinstance(value, (int, float)):
+            series.append((float(ts), float(value)))
+    speed = data.get("tokens_per_second")
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)):
+        speed = None
+    ttft = data.get("ttft")
+    if isinstance(ttft, bool) or not isinstance(ttft, (int, float)):
+        ttft = None
+    return {
+        "updated_at": float(updated),
+        "fresh": time.time() - float(updated) <= max_age,
+        "tokens_per_second": round(float(speed), 1) if speed is not None else None,
+        "active": bool(data.get("active")),
+        "model": str(data.get("model") or ""),
+        "estimated_tokens": int(_to_float(data.get("estimated_tokens"))),
+        "elapsed": _to_float(data.get("elapsed")),
+        "ttft": float(ttft) if ttft is not None else None,
+        "series": series,
+    }
+
+
+def _monitor_live_speed() -> dict | None:
+    monitor = read_live_speed()
+    if monitor is None or not monitor.get("fresh"):
+        return None
+    return {
+        "tokens_per_second": monitor.get("tokens_per_second"),
+        "tokens": monitor.get("estimated_tokens", 0),
+        "model": monitor.get("model") or "",
+        "active": monitor.get("active", False),
+        "source": "gateway",
+        "sampled_at": monitor.get("updated_at"),
     }
 
 
@@ -825,23 +1024,57 @@ def token_plan_detail(token_plan: dict | None) -> str:
     return " · ".join(parts)
 
 
-def speed_value(speed: dict | None) -> str:
+def _live_speed_value(speed: dict | None) -> float | None:
+    live = speed.get("live") if isinstance(speed, dict) else None
+    if not isinstance(live, dict):
+        return None
+    value = live.get("tokens_per_second")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def speed_number(speed: dict | None) -> float | None:
+    live = _live_speed_value(speed)
+    if live is not None and live > 0:
+        return live
     latest = (speed or {}).get("latest") if isinstance(speed, dict) else None
-    if not isinstance(latest, dict) or latest.get("tokens_per_second") is None:
+    if isinstance(latest, dict):
+        value = latest.get("tokens_per_second")
+        if not isinstance(value, bool) and isinstance(value, (int, float)):
+            return float(value)
+    return None
+
+
+def speed_value(speed: dict | None) -> str:
+    value = speed_number(speed)
+    if value is None:
         return "暂无速度"
-    return f"{latest['tokens_per_second']:.0f} tok/s"
+    return f"{value:.0f} tok/s"
 
 
 def speed_detail(speed: dict | None) -> str:
     latest = (speed or {}).get("latest") if isinstance(speed, dict) else None
-    if not isinstance(latest, dict):
-        return "完成一轮对话后显示"
+    live = speed.get("live") if isinstance(speed, dict) else None
+    live_value = _live_speed_value(speed)
     parts = []
-    if latest.get("decode_tokens_per_second") is not None:
-        parts.append(f"解码 {latest['decode_tokens_per_second']:.0f} tok/s")
-    if latest.get("ttft_ms"):
-        parts.append(f"首字 {latest['ttft_ms'] / 1000:.2f}s")
-    parts.append(f"输出 {latest.get('output_tokens', 0)} tok")
-    if latest.get("model"):
-        parts.append(str(latest["model"]))
+    if live_value is not None:
+        if live_value > 0:
+            parts.append(f"实时 {live_value:.0f} tok/s")
+        elif isinstance(latest, dict):
+            parts.append("空闲")
+    if isinstance(latest, dict):
+        if latest.get("decode_tokens_per_second") is not None:
+            parts.append(f"解码 {latest['decode_tokens_per_second']:.0f} tok/s")
+        if latest.get("ttft_ms"):
+            parts.append(f"首字 {latest['ttft_ms'] / 1000:.2f}s")
+        parts.append(f"输出 {latest.get('output_tokens', 0)} tok")
+        if latest.get("model"):
+            parts.append(str(latest["model"]))
+    elif isinstance(live, dict):
+        parts.append(f"已输出 {live.get('tokens', 0)} tok")
+        if live.get("model"):
+            parts.append(str(live["model"]))
+    if not parts:
+        return "完成一轮对话后显示"
     return " · ".join(parts)

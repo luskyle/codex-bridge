@@ -1,5 +1,6 @@
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -254,6 +255,91 @@ class UsageTests(unittest.TestCase):
         )
         self.assertEqual(headers["x-acs-action"], "GenerateCLIAccessToken")
         self.assertEqual(headers["x-acs-version"], "2026-02-10")
+
+    def test_live_token_counter_reads_latest_cumulative_output_tokens(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = Path(directory) / "sessions"
+            sessions.mkdir()
+            path = sessions / "rollout-2026-12-23T01-00-00-01a2a100-thread.jsonl"
+            events = [
+                {"timestamp": "2026-12-23T01:00:01.000Z", "type": "token_usage_record",
+                 "payload": {"model": "deepseek-flash", "thread_token_usage": {"output_tokens": 100}}},
+                {"timestamp": "2026-12-23T01:00:05.250Z", "type": "token_usage_record",
+                 "payload": {"model": "deepseek-flash", "thread_token_usage": {"output_tokens": 250}}},
+            ]
+            path.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+            with patch.object(usage, "SESSIONS", sessions):
+                counter = usage.live_token_counter()
+        self.assertEqual(counter["tokens"], 250)
+        self.assertEqual(counter["model"], "deepseek-flash")
+        self.assertEqual(counter["session_file"], path.name)
+        self.assertIsNotNone(counter["timestamp"])
+
+    def test_live_speed_sampler_computes_rolling_window_speed(self):
+        sampler = usage.LiveSpeedSampler(window=10.0)
+        counter = {"tokens": 100, "session_file": "session.jsonl"}
+        self.assertEqual(sampler.update(counter, now=1000), 0.0)
+        self.assertEqual(
+            sampler.update({"tokens": 600, "session_file": "session.jsonl"}, now=1005), 100.0
+        )
+        self.assertEqual(
+            sampler.update({"tokens": 1100, "session_file": "session.jsonl"}, now=1010), 100.0
+        )
+        idle = sampler.update({"tokens": 1100, "session_file": "session.jsonl"}, now=1020)
+        self.assertEqual(idle, 0.0)
+        self.assertEqual(
+            sampler.update({"tokens": 50, "session_file": "other.jsonl"}, now=1025), 0.0
+        )
+        self.assertIsNone(sampler.update(None, now=1030))
+
+    def test_read_live_speed_parses_gateway_monitor_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "live-speed.json"
+            path.write_text(json.dumps({
+                "updated_at": time.time(),
+                "tokens_per_second": 123.4,
+                "active": True,
+                "model": "token-plan-auto",
+                "estimated_tokens": 500,
+                "elapsed": 4.2,
+                "ttft": 0.8,
+                "series": [[1.0, 10.0], [2.0, 123.4], ["bad", 1]],
+            }))
+            with patch.object(usage, "LIVE_SPEED_FILE", path):
+                live = usage.read_live_speed()
+        self.assertTrue(live["fresh"])
+        self.assertEqual(live["tokens_per_second"], 123.4)
+        self.assertTrue(live["active"])
+        self.assertEqual(live["series"], [(1.0, 10.0), (2.0, 123.4)])
+
+    def test_get_speed_prefers_fresh_gateway_monitor_speed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "live-speed.json"
+            path.write_text(json.dumps({
+                "updated_at": time.time(),
+                "tokens_per_second": 150.0,
+                "active": True,
+                "model": "token-plan-auto",
+                "series": [[1.0, 150.0]],
+            }))
+            with patch.object(usage, "LIVE_SPEED_FILE", path), \
+                 patch.object(usage, "SESSIONS", Path(directory) / "missing"):
+                speed = usage.get_speed()
+        self.assertEqual(speed["live"]["tokens_per_second"], 150.0)
+        self.assertEqual(speed["live"]["source"], "gateway")
+        self.assertEqual(usage.speed_value(speed), "150 tok/s")
+
+    def test_speed_value_falls_back_to_latest_turn_when_idle(self):
+        speed = {
+            "latest": {
+                "tokens_per_second": 68.0,
+                "decode_tokens_per_second": 70.0,
+                "output_tokens": 100,
+            },
+            "live": {"tokens_per_second": 0.0, "tokens": 100, "active": False},
+        }
+        self.assertEqual(usage.speed_value(speed), "68 tok/s")
+        self.assertIn("空闲", usage.speed_detail(speed))
 
     def test_token_plan_permission_error_has_actionable_hint(self):
         class Response:

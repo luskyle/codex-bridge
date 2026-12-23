@@ -60,6 +60,8 @@ PLUGIN_MARKETPLACE = "codex-copilot-deepseek"
 PLUGIN_VERSION = "1.0.0"
 TOOL_CALL_REPAIR_MODULE = "tool_call_repair.py"
 TOOL_CALL_REPAIR_CALLBACK = "tool_call_repair.proxy_handler_instance"
+SPEED_MONITOR_MODULE = "speed_monitor.py"
+SPEED_MONITOR_CALLBACK = "speed_monitor.proxy_handler_instance"
 MODEL_URL = "https://api.githubcopilot.com/models"
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
@@ -661,7 +663,15 @@ def tool_call_repair_file() -> Path:
     return CONFIG_FILE.parent / TOOL_CALL_REPAIR_MODULE
 
 
-def enable_tool_call_repair(config: dict) -> None:
+def speed_monitor_source() -> Path:
+    return Path(__file__).resolve().with_name(SPEED_MONITOR_MODULE)
+
+
+def speed_monitor_file() -> Path:
+    return CONFIG_FILE.parent / SPEED_MONITOR_MODULE
+
+
+def ensure_callback(config: dict, callback: str) -> None:
     settings = config.get("litellm_settings")
     if settings is None:
         settings = {}
@@ -670,15 +680,23 @@ def enable_tool_call_repair(config: dict) -> None:
         raise ValueError("Invalid [litellm_settings] in gateway config.")
     callbacks = settings.get("callbacks")
     if callbacks is None:
-        settings["callbacks"] = [TOOL_CALL_REPAIR_CALLBACK]
+        settings["callbacks"] = [callback]
     elif isinstance(callbacks, str):
-        if callbacks != TOOL_CALL_REPAIR_CALLBACK:
-            settings["callbacks"] = [callbacks, TOOL_CALL_REPAIR_CALLBACK]
+        if callbacks != callback:
+            settings["callbacks"] = [callbacks, callback]
     elif isinstance(callbacks, list):
-        if TOOL_CALL_REPAIR_CALLBACK not in callbacks:
-            callbacks.append(TOOL_CALL_REPAIR_CALLBACK)
+        if callback not in callbacks:
+            callbacks.append(callback)
     else:
         raise ValueError("Invalid litellm_settings.callbacks in gateway config.")
+
+
+def enable_tool_call_repair(config: dict) -> None:
+    ensure_callback(config, TOOL_CALL_REPAIR_CALLBACK)
+
+
+def enable_speed_monitor(config: dict) -> None:
+    ensure_callback(config, SPEED_MONITOR_CALLBACK)
 
 
 def linux_client_busy() -> bool:
@@ -855,9 +873,11 @@ def sync_locked() -> bool:
     config, catalog, state = merge(config, catalog, state, models)
     ensure_token_plan_models(config, catalog)
     enable_tool_call_repair(config)
+    enable_speed_monitor(config)
     outputs = {
         CONFIG_FILE: yaml.safe_dump(config, allow_unicode=True, sort_keys=False),
         tool_call_repair_file(): tool_call_repair_source().read_text(encoding="utf-8"),
+        speed_monitor_file(): speed_monitor_source().read_text(encoding="utf-8"),
         CATALOG_FILE: json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
         STATE_FILE: json.dumps(state, ensure_ascii=False, indent=2) + "\n",
     }
@@ -1202,6 +1222,7 @@ def setup() -> None:
     CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(CONFIG, 0o700)
     atomic_write(tool_call_repair_file(), tool_call_repair_source().read_text(encoding="utf-8"))
+    atomic_write(speed_monitor_file(), speed_monitor_source().read_text(encoding="utf-8"))
     TOKEN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(TOKEN_FILE.parent, 0o700)
     os.chmod(TOKEN_FILE, 0o600)
@@ -1236,7 +1257,7 @@ def setup() -> None:
             routes.append({"model_name": slug, "litellm_params": {"model": "openai/" + slug, "api_base": DEEPSEEK_BASE_URL, "api_key": "os.environ/API_GPT_DEEPSEEK"}, "model_info": {"mode": "responses", "supported_endpoints": ["/v1/responses"]}})
         for slug in TOKEN_PLAN_MODELS:
             routes.append(token_plan_route(slug))
-        atomic_write(CONFIG_FILE, yaml.safe_dump({"model_list": routes, "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"}, "litellm_settings": {"telemetry": False, "callbacks": [TOOL_CALL_REPAIR_CALLBACK]}}, sort_keys=False))
+        atomic_write(CONFIG_FILE, yaml.safe_dump({"model_list": routes, "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"}, "litellm_settings": {"telemetry": False, "callbacks": [TOOL_CALL_REPAIR_CALLBACK, SPEED_MONITOR_CALLBACK]}}, sort_keys=False))
     doc = tomlkit.parse(original)
     doc["model_provider"] = "local_router"
     token_plan_slugs = {TOKEN_PLAN_MODEL_PREFIX + slug for slug in TOKEN_PLAN_MODELS}

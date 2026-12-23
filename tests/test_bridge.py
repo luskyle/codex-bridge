@@ -249,7 +249,11 @@ class SyncTests(unittest.TestCase):
             config = bridge.yaml.safe_load(cfg.read_text())
             self.assertEqual(
                 config["litellm_settings"]["callbacks"],
-                ["existing.callback", bridge.TOOL_CALL_REPAIR_CALLBACK],
+                [
+                    "existing.callback",
+                    bridge.TOOL_CALL_REPAIR_CALLBACK,
+                    bridge.SPEED_MONITOR_CALLBACK,
+                ],
             )
             route_names = [route["model_name"] for route in config["model_list"]]
             self.assertIn("token-plan-auto", route_names)
@@ -258,6 +262,9 @@ class SyncTests(unittest.TestCase):
             hook = root / bridge.TOOL_CALL_REPAIR_MODULE
             self.assertTrue(hook.exists())
             self.assertEqual(hook.read_text(), bridge.tool_call_repair_source().read_text())
+            monitor = root / bridge.SPEED_MONITOR_MODULE
+            self.assertTrue(monitor.exists())
+            self.assertEqual(monitor.read_text(), bridge.speed_monitor_source().read_text())
 
     def test_active_client_defers_without_writing(self):
         with patch.object(bridge, "fetch_models", return_value=[model()]), \

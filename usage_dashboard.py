@@ -248,17 +248,28 @@ function renderCopilot(cp) {{
 
 function renderSpeed(speed) {{
   const latest = speed && speed.latest;
-  if (!latest || latest.tokens_per_second == null) {{
+  const live = speed && speed.live;
+  const liveValue = live && live.tokens_per_second != null ? Number(live.tokens_per_second) : null;
+  const latestValue = latest && latest.tokens_per_second != null ? Number(latest.tokens_per_second) : null;
+  if (!(liveValue > 0) && latestValue == null) {{
     setValue("sp-value", "暂无速度", "");
     setText("sp-detail", "完成一轮对话后显示");
     return;
   }}
-  setValue("sp-value", Number(latest.tokens_per_second).toFixed(0) + " tok/s", "ok");
+  const value = liveValue > 0 ? liveValue : latestValue;
+  setValue("sp-value", value.toFixed(0) + " tok/s", "ok");
   const parts = [];
-  if (latest.decode_tokens_per_second != null) parts.push(`解码 ${{Number(latest.decode_tokens_per_second).toFixed(0)}} tok/s`);
-  if (latest.ttft_ms) parts.push(`首字 ${{(latest.ttft_ms / 1000).toFixed(2)}}s`);
-  parts.push(`输出 ${{latest.output_tokens}} tok`);
-  if (latest.model) parts.push(latest.model);
+  if (liveValue > 0) parts.push(`实时 ${{liveValue.toFixed(0)}} tok/s`);
+  if (live && live.active && !(liveValue > 0)) parts.push("等待首字");
+  if (latest) {{
+    if (latest.decode_tokens_per_second != null) parts.push(`解码 ${{Number(latest.decode_tokens_per_second).toFixed(0)}} tok/s`);
+    if (latest.ttft_ms) parts.push(`首字 ${{(latest.ttft_ms / 1000).toFixed(2)}}s`);
+    parts.push(`输出 ${{latest.output_tokens}} tok`);
+    if (latest.model) parts.push(latest.model);
+  }} else if (live) {{
+    parts.push(`已输出 ${{live.tokens || 0}} tok`);
+    if (live.model) parts.push(live.model);
+  }}
   setText("sp-detail", parts.join(" · "));
 }}
 

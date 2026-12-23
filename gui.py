@@ -13,8 +13,17 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtCore import QPointF, QRectF, QSize, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QGuiApplication,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -28,6 +37,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -39,6 +49,237 @@ import usage
 PROJECT_DIR = Path(__file__).resolve().parent
 BRIDGE_SCRIPT = PROJECT_DIR / "bridge.py"
 LOGIN_LINE = re.compile(r"Please visit (\S+) and enter code (\S+) to authenticate\.")
+SPEED_CHART_SAMPLES = 120
+SPEED_CHART_SEED_SECONDS = 300
+SPEED_CHART_SIZE_HINT = QSize(640, 178)
+SPEED_ACCENT = QColor("#2563eb")
+SPEED_GRID = QColor("#e2e8f0")
+SPEED_TEXT = QColor("#64748b")
+SPEED_BG = QColor("#ffffff")
+
+
+class SpeedSeries:
+    """Rolling series of sampled output token speeds (tok/s)."""
+
+    def __init__(self, limit: int = SPEED_CHART_SAMPLES) -> None:
+        self._limit = max(2, limit)
+        self._points: list[tuple[float, float]] = []
+
+    def points(self) -> list[tuple[float, float]]:
+        return list(self._points)
+
+    def _append(self, timestamp: float, value: float) -> None:
+        if self._points and timestamp <= self._points[-1][0]:
+            timestamp = self._points[-1][0] + 1.0
+        self._points.append((timestamp, value))
+
+    def update(self, snapshot: dict | None, now: float | None = None) -> bool:
+        speed = snapshot.get("speed") if isinstance(snapshot, dict) else None
+        if not isinstance(speed, dict):
+            return False
+        now = float(time.time() if now is None else now)
+        changed = False
+        if not self._points:
+            for item in speed.get("recent") or []:
+                if not isinstance(item, dict):
+                    continue
+                ts = item.get("completed_at")
+                value = item.get("tokens_per_second")
+                if (
+                    isinstance(ts, (int, float))
+                    and isinstance(value, (int, float))
+                    and value > 0
+                    and now - float(ts) <= SPEED_CHART_SEED_SECONDS
+                ):
+                    self._append(float(ts), float(value))
+                    changed = True
+        live = speed.get("live")
+        live_value = None
+        if isinstance(live, dict):
+            value = live.get("tokens_per_second")
+            if (
+                not isinstance(value, bool)
+                and isinstance(value, (int, float))
+                and value >= 0
+            ):
+                live_value = float(value)
+        if live_value is not None:
+            self._append(now, live_value)
+            changed = True
+        else:
+            latest = speed.get("latest")
+            if isinstance(latest, dict):
+                value = latest.get("tokens_per_second")
+                if isinstance(value, (int, float)) and value > 0:
+                    self._append(now, float(value))
+                    changed = True
+        if len(self._points) > self._limit:
+            self._points = self._points[-self._limit:]
+        return changed
+
+
+def _nice_ceiling(value: float) -> float:
+    if value <= 0:
+        return 10.0
+    exponent = 10 ** int(len(str(int(value))) - 1) if value >= 1 else 0.1
+    for multiplier in (1, 2, 5, 10):
+        candidate = multiplier * exponent
+        if candidate >= value:
+            return candidate
+    return 10 * exponent
+
+
+def _smooth_curve(points: list[QPointF], top: float, bottom: float) -> QPainterPath:
+    path = QPainterPath(points[0])
+    if len(points) == 1:
+        return path
+    for index in range(len(points) - 1):
+        previous = points[max(index - 1, 0)]
+        start = points[index]
+        end = points[index + 1]
+        following = points[min(index + 2, len(points) - 1)]
+        control1 = QPointF(
+            start.x() + (end.x() - previous.x()) / 6.0,
+            min(bottom, max(top, start.y() + (end.y() - previous.y()) / 6.0)),
+        )
+        control2 = QPointF(
+            end.x() - (following.x() - start.x()) / 6.0,
+            min(bottom, max(top, end.y() - (following.y() - start.y()) / 6.0)),
+        )
+        path.cubicTo(control1, control2, end)
+    return path
+
+
+class SpeedChart(QWidget):
+    """Smooth token-speed line chart painted directly with QPainter."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._points: list[tuple[float, float]] = []
+        self.setMinimumHeight(150)
+        self.setObjectName("speedChart")
+
+    def sizeHint(self) -> QSize:
+        return SPEED_CHART_SIZE_HINT
+
+    def set_points(self, points: list[tuple[float, float]]) -> None:
+        self._points = list(points)
+        self.update()
+
+    def points(self) -> list[tuple[float, float]]:
+        return list(self._points)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(self.rect(), SPEED_BG)
+
+        width = float(self.width())
+        height = float(self.height())
+        left, right, top, bottom = 52.0, 18.0, 30.0, 24.0
+        plot_left, plot_right = left, max(left + 1.0, width - right)
+        plot_top, plot_bottom = top, max(top + 1.0, height - bottom)
+
+        label_font = QFont(self.font())
+        label_font.setPointSizeF(max(7.5, label_font.pointSizeF() - 1.5))
+        painter.setFont(label_font)
+
+        if not self._points:
+            painter.setPen(SPEED_TEXT)
+            painter.drawText(
+                self.rect(),
+                Qt.AlignmentFlag.AlignCenter,
+                "暂无速度数据，完成一轮对话后将显示曲线",
+            )
+            painter.end()
+            return
+
+        speeds = [value for _, value in self._points]
+        latest_speed = speeds[-1]
+        axis_max = _nice_ceiling(max(speeds))
+        timestamps = [ts for ts, _ in self._points]
+        time_min = min(timestamps)
+        time_max = max(timestamps)
+        time_span = time_max - time_min
+
+        painter.setPen(QPen(SPEED_GRID, 1))
+        for step in range(5):
+            ratio = step / 4.0
+            y = plot_bottom - (plot_bottom - plot_top) * ratio
+            painter.drawLine(QPointF(plot_left, y), QPointF(plot_right, y))
+            painter.setPen(SPEED_TEXT)
+            value = axis_max * ratio
+            label = f"{value:.0f}" if abs(value - round(value)) < 0.05 else f"{value:.1f}"
+            painter.drawText(
+                QRectF(6.0, y - 8.0, left - 12.0, 16.0),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                label,
+            )
+            painter.setPen(QPen(SPEED_GRID, 1))
+
+        plot_points: list[QPointF] = []
+        for index, (timestamp, speed) in enumerate(self._points):
+            if time_span > 0:
+                x_ratio = (timestamp - time_min) / time_span
+            elif len(self._points) > 1:
+                x_ratio = index / (len(self._points) - 1)
+            else:
+                x_ratio = 0.5
+            x = plot_left + (plot_right - plot_left) * x_ratio
+            y = plot_bottom - (plot_bottom - plot_top) * (speed / axis_max)
+            plot_points.append(QPointF(x, y))
+
+        curve = _smooth_curve(plot_points, plot_top, plot_bottom)
+        fill = QPainterPath(curve)
+        fill.lineTo(plot_points[-1].x(), plot_bottom)
+        fill.lineTo(plot_points[0].x(), plot_bottom)
+        fill.closeSubpath()
+        gradient = QLinearGradient(0, plot_top, 0, plot_bottom)
+        gradient.setColorAt(0.0, QColor(37, 99, 235, 80))
+        gradient.setColorAt(1.0, QColor(37, 99, 235, 0))
+        painter.fillPath(fill, gradient)
+
+        painter.setPen(QPen(SPEED_ACCENT, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPath(curve)
+
+        marker = plot_points[-1]
+        painter.setPen(QPen(QColor("#ffffff"), 2))
+        painter.setBrush(SPEED_ACCENT)
+        painter.drawEllipse(marker, 4.5, 4.5)
+
+        title_font = QFont(self.font())
+        title_font.setPointSizeF(max(8.5, title_font.pointSizeF() - 0.5))
+        title_font.setBold(True)
+        painter.setFont(title_font)
+        painter.setPen(SPEED_ACCENT)
+        latest_label = f"最新 {latest_speed:.0f} tok/s"
+        if latest_speed <= 0:
+            latest_label += "（空闲）"
+        painter.drawText(
+            QRectF(left, 0.0, plot_right - left, top - 2.0),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            latest_label,
+        )
+
+        painter.setFont(label_font)
+        painter.setPen(SPEED_TEXT)
+        painter.drawText(
+            QRectF(plot_left, 0.0, plot_right - plot_left, top - 2.0),
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            f"近 {len(self._points)} 个采样点",
+        )
+        start_label = time.strftime("%H:%M:%S", time.localtime(time_min))
+        end_label = time.strftime("%H:%M:%S", time.localtime(time_max))
+        painter.drawText(
+            QPointF(plot_left, plot_bottom + 16.0),
+            start_label,
+        )
+        painter.drawText(
+            QPointF(plot_right - 60.0, plot_bottom + 16.0),
+            end_label,
+        )
+        painter.end()
+
 
 
 def _python_has_modules(python: Path, modules: tuple[str, ...]) -> bool:
@@ -278,8 +519,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Codex Bridge")
-        self.resize(1040, 1080)
-        self.setMinimumSize(900, 940)
+        self.resize(1040, 1160)
+        self.setMinimumSize(900, 780)
         self.status: Status | None = None
         self.busy = False
         self._status_worker: StatusWorker | None = None
@@ -288,6 +529,7 @@ class MainWindow(QMainWindow):
         self._default_model = ""
         self._action_warning = ""
         self._login_banner_url = ""
+        self.speed_series = SpeedSeries()
 
         self._build_ui()
         self._apply_style()
@@ -295,11 +537,20 @@ class MainWindow(QMainWindow):
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self.refresh_status)
         self._status_timer.start(5000)
+        self._live_speed_timer = QTimer(self)
+        self._live_speed_timer.timeout.connect(self.refresh_live_speed)
+        self._live_speed_timer.start(1000)
         QTimer.singleShot(100, self.refresh_status)
+        QTimer.singleShot(150, self.refresh_live_speed)
 
     def _build_ui(self) -> None:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setObjectName("scroll")
         central = QWidget()
-        self.setCentralWidget(central)
+        scroll.setWidget(central)
+        self.setCentralWidget(scroll)
         root = QVBoxLayout(central)
         root.setContentsMargins(22, 20, 22, 16)
         root.setSpacing(12)
@@ -356,6 +607,13 @@ class MainWindow(QMainWindow):
         ):
             usage_row.addWidget(card, 1)
         root.addLayout(usage_row)
+
+        speed_box = QGroupBox("Token 速度曲线（tok/s，实时采样）")
+        speed_layout = QVBoxLayout(speed_box)
+        speed_layout.setContentsMargins(10, 10, 10, 10)
+        self.speed_chart = SpeedChart()
+        speed_layout.addWidget(self.speed_chart)
+        root.addWidget(speed_box)
 
         controls = QGroupBox("服务与模型")
         controls_layout = QGridLayout(controls)
@@ -486,6 +744,8 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(
             """
             QMainWindow, QWidget { background: #f4f6fb; color: #1e293b; font-size: 13px; }
+            QScrollArea#scroll { background: #f4f6fb; border: none; }
+            QWidget#speedChart { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; }
             QLabel { background: transparent; }
             QLabel#title { font-size: 24px; font-weight: 700; color: #0f172a; }
             QLabel#subtitle { color: #64748b; }
@@ -983,10 +1243,34 @@ class MainWindow(QMainWindow):
             self.card_copilot_quota.set_state("不可用", usage.copilot_detail(copilot), "bad")
 
         latest = (speed or {}).get("latest") if isinstance(speed, dict) else None
-        if isinstance(latest, dict):
+        live = (speed or {}).get("live") if isinstance(speed, dict) else None
+        if isinstance(latest, dict) or isinstance(live, dict):
             self.card_speed.set_state(usage.speed_value(speed), usage.speed_detail(speed), "ok")
         else:
             self.card_speed.set_state("暂无速度", usage.speed_detail(speed), "idle")
+        monitor = usage.read_live_speed()
+        if not (isinstance(monitor, dict) and monitor.get("fresh")):
+            self.speed_series.update(data)
+            self.speed_chart.set_points(self.speed_series.points())
+
+    def refresh_live_speed(self) -> None:
+        live = usage.read_live_speed()
+        if not isinstance(live, dict) or not live.get("fresh"):
+            return
+        series = live.get("series") or []
+        if series:
+            self.speed_chart.set_points(series)
+        if live.get("active") and live.get("tokens_per_second") is not None:
+            value = usage._to_float(live.get("tokens_per_second"))
+            if value > 0:
+                parts = [f"实时 {value:.0f} tok/s"]
+                if live.get("estimated_tokens"):
+                    parts.append(f"已输出 {int(live['estimated_tokens'])} tok")
+                if live.get("ttft") is not None:
+                    parts.append(f"首字 {float(live['ttft']):.2f}s")
+                if live.get("model"):
+                    parts.append(str(live["model"]))
+                self.card_speed.set_state(f"{value:.0f} tok/s", " · ".join(parts), "ok")
 
     def closeEvent(self, event) -> None:
         if self._command_worker is not None and self._command_worker.isRunning():

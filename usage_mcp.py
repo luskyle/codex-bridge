@@ -127,10 +127,11 @@ def render_statusline(state: dict) -> dict:
             )
 
     latest = (speed or {}).get("latest") if isinstance(speed, dict) else None
-    if isinstance(latest, dict) and latest.get("tokens_per_second") is not None:
-        speed_text = f"{latest['tokens_per_second']:.0f} tok/s"
+    speed_number = usage.speed_number(speed)
+    if speed_number is not None:
+        speed_text = f"{speed_number:.0f} tok/s"
         parts = [{"type": "bold", "children": [speed_text]}]
-        if latest.get("output_tokens"):
+        if isinstance(latest, dict) and latest.get("output_tokens"):
             parts.append(f" · {latest['output_tokens']} tok")
         children.append(
             {"type": "text", "props": {"color": "status-progress"}, "children": parts}

@@ -160,7 +160,7 @@ class LiveSpeedTrackerTests(unittest.TestCase):
         tracker = self.make_tracker(clock)
         self.assertIsNone(tracker.sample())
 
-    def test_four_second_bucket_average_is_written_to_heatmap(self):
+    def test_ten_second_bucket_average_is_written_to_heatmap(self):
         clock = FakeClock(100.0)
         tracker = self.make_tracker(clock)
         tracker.start("req-heat", "token-plan-auto")
@@ -173,7 +173,7 @@ class LiveSpeedTrackerTests(unittest.TestCase):
                 "elapsed": 1.0,
                 "ttft": 0.2,
             }
-            for speed in (40.0, 60.0, 80.0, 100.0, 0.0)
+            for speed in (40.0, 60.0, 80.0, 100.0, 0.0, 0.0)
         ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -183,12 +183,14 @@ class LiveSpeedTrackerTests(unittest.TestCase):
                      speed_monitor, "SPEED_HEATMAP_FILE", root / "speed-heatmap.json"
                  ), \
                  patch.object(tracker, "_current", side_effect=snapshots):
-                for offset, wall in enumerate((1000.0, 1001.0, 1002.0, 1003.0, 1004.0)):
+                for offset, wall in enumerate(
+                    (1000.0, 1002.0, 1004.0, 1006.0, 1008.0, 1010.0)
+                ):
                     clock.value = 100.0 + offset
                     tracker.sample(wall_now=wall)
                 saved = json.loads((root / "speed-heatmap.json").read_text())
-        self.assertEqual(saved["bucket_seconds"], 4)
-        self.assertEqual(saved["values"], [[1000.0, 70.0]])
+        self.assertEqual(saved["bucket_seconds"], 10)
+        self.assertEqual(saved["values"], [[1000.0, 56.0]])
 
     def test_load_heatmap_keeps_only_last_24_hours(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -196,9 +198,9 @@ class LiveSpeedTrackerTests(unittest.TestCase):
             now = 100000.0
             path.write_text(json.dumps({
                 "values": [
-                    [now - 86400 - 4, 80.0],
+                    [now - 86400 - 10, 80.0],
                     [now - 3600, 60.5],
-                    [now - 4, 0.0],
+                    [now - 10, 0.0],
                     ["bad", 10.0],
                 ]
             }))

@@ -58,18 +58,18 @@ SPEED_ACCENT = QColor("#2563eb")
 SPEED_GRID = QColor("#e2e8f0")
 SPEED_TEXT = QColor("#64748b")
 SPEED_BG = QColor("#ffffff")
-SPEED_HEATMAP_COLS = 900
+SPEED_HEATMAP_COLS = 360
 SPEED_HEATMAP_ROWS = 24
-SPEED_HEATMAP_BUCKET_SECONDS = 4
+SPEED_HEATMAP_BUCKET_SECONDS = 10
 SPEED_HEATMAP_SIZE_HINT = QSize(640, 176)
 SPEED_HEATMAP_COLORS = (
     "#ebedf0",
-    "#dbeafe",
-    "#93c5fd",
-    "#60a5fa",
-    "#3b82f6",
-    "#1d4ed8",
-    "#1e3a8a",
+    "#fee2e2",
+    "#fecaca",
+    "#fca5a5",
+    "#f87171",
+    "#dc2626",
+    "#991b1b",
 )
 SPEED_HEATMAP_LABELS = ("0", "100", "200", "300", "400", "500", ">500")
 
@@ -457,7 +457,7 @@ class TokenHeatmap(QWidget):
         painter.drawText(
             QRectF(8.0, 0.0, plot_width, 20.0),
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            "每点 = 4 秒平均速度（最近 24 小时）",
+            "每点 = 10 秒平均速度（最近 24 小时）",
         )
         metrics = painter.fontMetrics()
         swatch = 10.0
@@ -500,7 +500,7 @@ class TokenHeatmap(QWidget):
             painter.drawText(
                 QRectF(plot_left, plot_top, plot_width, plot_height),
                 int(Qt.AlignmentFlag.AlignCenter),
-                "暂无 24 小时速度数据，生成时每 4 秒记录一个点",
+                "暂无 24 小时速度数据，生成时每 10 秒记录一个点",
             )
 
         painter.setFont(label_font)
@@ -879,7 +879,7 @@ class MainWindow(QMainWindow):
         speed_layout.addWidget(self.speed_chart)
         root.addWidget(speed_box)
 
-        heatmap_box = QGroupBox("Token 热力图（24 小时，每 4 秒平均速度）")
+        heatmap_box = QGroupBox("Token 热力图（24 小时，每 10 秒平均速度）")
         heatmap_layout = QVBoxLayout(heatmap_box)
         heatmap_layout.setContentsMargins(10, 10, 10, 10)
         self.token_heatmap = TokenHeatmap()

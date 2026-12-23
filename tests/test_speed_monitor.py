@@ -52,6 +52,34 @@ class LiveSpeedTrackerTests(unittest.TestCase):
             tracker.observe("req-1", {"type": chunk_type, "delta": "abc"})
         self.assertGreater(tracker.sample()["tokens_per_second"], 0)
 
+    def test_enum_event_types_are_normalized(self):
+        class ResponsesAPIStreamEvents:
+            OUTPUT_TEXT_DELTA = None
+
+        # Reproduce the LiteLLM enum the streaming hook exposes.
+        import enum
+
+        class EventType(enum.Enum):
+            OUTPUT_TEXT_DELTA = "response.output_text.delta"
+            REASONING_TEXT_DELTA = "response.reasoning_text.delta"
+
+        clock = FakeClock(100.0)
+        tracker = self.make_tracker(clock)
+        tracker.start("req-enum", "token-plan-glm-5.4")
+        clock.value = 100.5
+        tracker.observe(
+            "req-enum",
+            {"type": EventType.REASONING_TEXT_DELTA, "delta": "thinking step " * 10},
+        )
+        clock.value = 101.0
+        tracker.observe(
+            "req-enum",
+            {"type": EventType.OUTPUT_TEXT_DELTA, "delta": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10"},
+        )
+        payload = tracker.sample()
+        self.assertGreater(payload["estimated_tokens"], 10)
+        self.assertGreater(payload["tokens_per_second"], 0)
+
     def test_chat_completion_deltas_are_observed(self):
         clock = FakeClock(100.0)
         tracker = self.make_tracker(clock)

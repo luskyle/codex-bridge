@@ -80,6 +80,15 @@ def request_key(data: dict) -> str:
     return str(data.get("litellm_call_id") or id(data))
 
 
+def event_type_name(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    inner = getattr(value, "value", None)
+    if isinstance(inner, str):
+        return inner
+    return str(value) if value is not None else ""
+
+
 def _sse_events(event: Any) -> list[dict]:
     if isinstance(event, bytes):
         event = event.decode("utf-8", "replace")
@@ -180,23 +189,28 @@ class LiveSpeedTracker:
 
     def _observe_mapping(self, record: dict, chunk: dict, now: float) -> None:
         pieces: list[tuple[Any, Any]] = []
-        event_type = str(chunk.get("type", ""))
-        if event_type in RESPONSES_DELTA_TYPES:
+        event_type = event_type_name(chunk.get("type"))
+        delta = chunk.get("delta")
+        if event_type in RESPONSES_DELTA_TYPES or (
+            isinstance(delta, str) and event_type.endswith(".delta")
+        ):
             part_key = (
                 event_type,
                 chunk.get("item_id", chunk.get("output_index", 0)),
                 chunk.get("content_index", 0),
                 chunk.get("summary_index", 0),
             )
-            pieces.append((part_key, chunk.get("delta")))
+            pieces.append((part_key, delta))
         for choice in chunk.get("choices") or []:
-            if not isinstance(choice, dict):
+            choice = choice if isinstance(choice, dict) else mapping(choice)
+            if not choice:
                 continue
             delta = mapping(choice.get("delta"))
             for field in ("content", "reasoning_content"):
                 pieces.append(((choice.get("index", 0), field), delta.get(field)))
             for tool in delta.get("tool_calls") or []:
-                if not isinstance(tool, dict):
+                tool = tool if isinstance(tool, dict) else mapping(tool)
+                if not tool:
                     continue
                 pieces.append(
                     (

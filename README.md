@@ -116,42 +116,89 @@ conda run -n base python install_linux_desktop.py --bridge-python /path/to/venv/
 - Token Plan 专属 API Key 以 `sk-sp-` 开头；团队版、按量计费和 Coding Plan 的 Key 与额度互不相通，不在本项目中自动配置
 - 模型元数据来自[百炼 Codex 文档](https://docs.bailian.console.aliyun.com/zh/model-studio/codex)；为避免与 DeepSeek 官方模型重名，本地模型 ID 统一加上 `token-plan-` 前缀，例如 `token-plan-auto`、`token-plan-qwen3.8-max`、`token-plan-glm-5.4`
 
-配置 Key 的方式：
+### 1. 开通 Token Plan 个人版并创建模型 API Key
 
-- 运行 `bridge.py setup` 时按提示输入（可留空跳过）；
-- 在 Qt 界面“阿里云百炼 Token Plan API Key（个人版，可选）”中输入并保存；
-- 或手动写入 `~/.config/copilot-chatgpt/token-plan.env`（仅当前用户可读）：
+1. 用阿里云账号登录[百炼控制台](https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal)，订阅 Token Plan **个人版**（目前仅支持华北2（北京）地域）。
+2. 在[个人版 Token Plan 页面](https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal)创建或查看 Token Plan 专属 API Key。该 Key 以 `sk-sp-` 开头，只在生成时完整显示一次，请妥善保存。
+3. Token Plan 专属 API Key（`sk-sp-`）、百炼按量计费 API Key（`sk-`）和 Coding Plan Key 互不相通，必须与各自的 Base URL 配套使用；本项目使用上面的 Token Plan Base URL。
+
+### 2. 配置 Token Plan API Key（用于模型调用）
+
+以下任一方式均可：
+
+- 运行 `bridge.py setup` 时按提示输入 `sk-sp-...`（可留空跳过，稍后补填）；
+- 在 Qt 界面“阿里云百炼 Token Plan（个人版）”区域填入 API Key 并点击“保存 API Key”；
+- 或手动写入 `~/.config/copilot-chatgpt/token-plan.env`（仅当前用户可读，权限 `600`）：
 
   ```bash
   API_GPT_TOKEN_PLAN=sk-sp-你的key
   ```
 
-保存 Key 后重启网关即可生效。已有安装升级到本版本后，建议重新执行一次 `setup`（或运行一次 `sync`）以补充 Token Plan 路由和模型目录；`sync` 会自动补齐 `token-plan-*` 路由与目录条目。
+保存 API Key 后重新启动网关（界面会自动重启）。已有安装升级到本版本后，建议重新执行一次 `bridge.py setup` 或 `bridge.py sync`，以补齐 `token-plan-*` 网关路由和 Codex 模型目录。确认配置后，可在 Codex 模型选择器中选择 `Token Plan auto`、`Token Plan qwen3.8-max` 等对应模型。
 
-### Token Plan 余量显示
+### 3. 配置阿里云账号（用于查询 Token Plan 余量）
 
-界面、Codex 状态栏和用量面板会显示 Token Plan 个人版当前周期的剩余百分比、已用百分比和重置时间。`sk-sp-` API Key 只能用于模型调用，不能直接查询额度；百炼个人版额度接口需要使用控制台凭据。本项目会在本机使用阿里云 AccessKey 自动生成临时 CLI 控制台令牌并缓存，再调用百炼官方控制台接口 `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`。
+`sk-sp-` API Key 只能用于模型调用，不能查询套餐余量。个人版余量查询使用百炼控制台凭据：本项目在本机用阿里云 AccessKey 生成临时 CLI 控制台令牌（`GenerateCLIAccessToken`，ACS3-HMAC-SHA256 签名）并内存缓存，再调用百炼个人版额度接口 `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`。令牌不会写入磁盘。
 
-在以下任一位置配置阿里云 AccessKey 即可：
+AccessKey 只用于余量查询；不配置 AccessKey 时模型调用功能不受影响，界面会显示“未配置”。
 
-- Qt 界面“阿里云百炼 Token Plan（个人版）”区域填写 AccessKey ID 和 AccessKey Secret 并保存；
-- 或在 `~/.config/copilot-chatgpt/token-plan.env` 中写入（权限 600）：
+**方案 A：直接使用主账号 AccessKey（最简单）**
+
+1. 用主账号登录阿里云，在 RAM 控制台的 [AccessKey 管理](https://ram.console.aliyun.com/manage/ak) 创建或查看 AccessKey。建议优先使用 RAM 子账号 AccessKey；如临时用主账号，请注意其权限较大并妥善保管。
+2. 在 Codex Bridge 界面“阿里云百炼 Token Plan（个人版）”区域填写 **AccessKey ID** 和 **AccessKey Secret**，点击“保存 AccessKey”。
+3. 保存后刷新界面即可看到“Token Plan 余量”卡片、Codex 状态栏和用量面板中的 Token Plan 余量。
+
+**方案 B：使用 RAM 子账号 AccessKey（推荐，需授权）**
+
+1. 主账号登录 RAM 控制台，为子账号创建 AccessKey。
+2. 在 RAM 控制台给该子账号授予以下策略（只读即可查询余量，管理需求可用 FullAccess 版本）：
+   - `AliyunTokenPlanReadOnlyAccess`（或 `AliyunTokenPlanFullAccess`）
+   - `AliyunBSSReadOnlyAccess`（或 `AliyunBSSFullAccess`）
+3. 用主账号或管理员登录百炼控制台，在账号管理/权限管理中将该 RAM 子账号分配为**管理员**或**订阅套餐**权限；如果使用了团队/组织，还需将该子账号加入对应组织并分配相应权限。
+4. 将子账号的 AccessKey ID / Secret 填入 Codex Bridge 界面并保存，或在 `~/.config/copilot-chatgpt/token-plan.env` 中写入：
 
   ```bash
   ALIBABA_CLOUD_ACCESS_KEY_ID=你的AccessKeyId
   ALIBABA_CLOUD_ACCESS_KEY_SECRET=你的AccessKeySecret
   ```
 
-也可以使用 `BAILIAN_ACCESS_KEY_ID` / `BAILIAN_ACCESS_KEY_SECRET` 环境变量或 `ALIBABA_CLOUD_SECURITY_TOKEN` 临时凭证；如果已有可用的控制台访问令牌，可写入 `TOKEN_PLAN_CONSOLE_ACCESS_TOKEN`。未配置 AccessKey 时，其余功能不受影响，只显示“未配置”。
+也可以使用环境变量或文件提供凭据，读取优先级从高到低为：
 
-额度数据 60 秒缓存一次；如需在百炼控制台直接查看完整账单和用量，可打开“个人版用量详情”。若请求返回 `429 Allocated quota exceeded` 或 `Your token-plan quota has been exhausted`，表示当前订阅月额度已用尽，需要等待额度重置、购买用量包或升级套餐。
+- 直接提供的百炼控制台访问令牌：环境变量 `TOKEN_PLAN_CONSOLE_ACCESS_TOKEN` / `BAILIAN_CONSOLE_ACCESS_TOKEN`，或 `token-plan.env` 中的同名变量；提供后不需要 AccessKey；
+- 环境变量 `BAILIAN_ACCESS_KEY_ID` / `BAILIAN_ACCESS_KEY_SECRET`（可选 `BAILIAN_SECURITY_TOKEN`）；
+- 环境变量 `ALIBABA_CLOUD_ACCESS_KEY_ID` / `ALIBABA_CLOUD_ACCESS_KEY_SECRET`（可选 `ALIBABA_CLOUD_SECURITY_TOKEN`）；
+- `token-plan.env` 中的 `BAILIAN_*` 或 `ALIBABA_CLOUD_*` 同名变量。
+
+**方案 C：手动配置（命令行或配置文件）**
+
+如果无法打开图形界面，可直接编辑 `~/.config/copilot-chatgpt/token-plan.env`，同时保存模型 API Key 和查询余量所需凭据：
+
+```bash
+API_GPT_TOKEN_PLAN=sk-sp-你的key
+ALIBABA_CLOUD_ACCESS_KEY_ID=你的AccessKeyId
+ALIBABA_CLOUD_ACCESS_KEY_SECRET=你的AccessKeySecret
+```
+
+文件权限必须为仅当前用户可读写（`chmod 600 ~/.config/copilot-chatgpt/token-plan.env`）。修改后重启网关和 ChatGPT/Codex。
+
+### 4. 验证与常见问题
+
+- 在 Codex Bridge 界面点击刷新，或打开用量面板查看“Token Plan 余量”；Codex CLI 状态栏也会显示 `Token Plan 剩余 xx%`。
+- 余量数据缓存 60 秒；控制台未返回额度窗口时显示“无额度数据”，未配置 AccessKey 时显示“未配置”。
+- `BailianGateway.Team.NotAuthorised`：RAM 子账号没有所访问团队/组织或百炼控制台权限。请按方案 B 补齐策略，并在百炼控制台账号管理中加入/授权该子账号，或改用主账号 AccessKey。
+- `BailianGateway.Workspace.NotAuthorised`：RAM 子账号没有对应业务空间权限，请由主账号或管理员开通。
+- 控制台登录失效：删除 `TOKEN_PLAN_CONSOLE_ACCESS_TOKEN`（如配置过），并确认 AccessKey 有效后重试。
+- `401 InvalidApiKey`：确认模型调用使用的是 `sk-sp-` Token Plan 专属 Key，而不是其他方案的 Key，且复制完整无空格。
+- `429 Allocated quota exceeded` / `Your token-plan quota has been exhausted`：当前订阅月额度已用尽，需要等待额度重置、购买用量包或升级套餐。
+- 完整账单和用量可在百炼控制台[个人版用量详情](https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal/usage-detail)查看。
+- 相关文档：[Token Plan 权限与使用规范](https://docs.bailian.console.aliyun.com/zh/model-studio/token-plan-permissions-and-usage)、[Token Plan API 认证](https://docs.bailian.console.aliyun.com/zh/model-studio/token-plan-api-authentication)。
 
 ## 用量与 Token 速度
 
 `setup` 会在 Codex 中安装本地插件 `copilot-usage@codex-copilot-deepseek`（源码在仓库的 `codex-plugin/`），并配置用量显示：
 
-- **Codex 插件**：插件提供 `copilot_usage` MCP 服务、`usage_status` 工具和 `copilot-usage` 技能。桌面端插件列表中会显示 **Copilot Usage**；可以在输入框通过插件选择/提及它，或直接对 Codex 说“显示用量”。工具调用会以 MCP App 形式打开交互式用量面板，包含余额、Copilot 用量进度和最近几轮 Token 速度表格，并定时刷新；如果先显示为内联卡片，展开即可进入侧栏标签页。
-- **Codex CLI 状态栏**：写入 `[tui]` 的 `status_line_provider`，底部状态栏直接显示当前模型、DeepSeek 余额、Copilot 剩余额度（超出时会标红）和最近一轮的输出速度（tok/s）。状态栏由插件的 `usage_mcp.py` stdio MCP 服务提供，Codex 每秒刷新一次，余额和额度缓存 60 秒。
+- **Codex 插件**：插件提供 `copilot_usage` MCP 服务、`usage_status` 工具和 `copilot-usage` 技能。桌面端插件列表中会显示 **Copilot Usage**；可以在输入框通过插件选择/提及它，或直接对 Codex 说“显示用量”。工具调用会以 MCP App 形式打开交互式用量面板，包含 DeepSeek 余额、Token Plan 余量、Copilot 用量进度和最近几轮 Token 速度表格，并定时刷新；如果先显示为内联卡片，展开即可进入侧栏标签页。
+- **Codex CLI 状态栏**：写入 `[tui]` 的 `status_line_provider`，底部状态栏直接显示当前模型、DeepSeek 余额、Token Plan 余量、Copilot 剩余额度（超出时会标红）和最近一轮的输出速度（tok/s）。状态栏由插件的 `usage_mcp.py` stdio MCP 服务提供，Codex 每秒刷新一次，余额和额度缓存 60 秒。
 - **网页备用面板**：本地用量服务监听 `127.0.0.1:41438`，可直接打开 `http://127.0.0.1:41438/dashboard`，或在 Qt 面板点击“打开用量面板”。
 
 数据来源：DeepSeek 官方 `/user/balance` 接口、阿里云百炼 Token Plan 个人版用量接口（通过阿里云 AccessKey 生成临时控制台令牌）、GitHub Copilot `/copilot_internal/user` 接口，以及 `~/.codex/sessions/` 中最新的 Codex 会话记录（用于计算每轮输出 Token 速度）。查询失败时会显示缓存数据或错误提示，不会影响网关本身。

@@ -598,12 +598,10 @@ class MainWindow(QMainWindow):
         self.card_deepseek = StatusCard("DeepSeek 余额")
         self.card_token_plan_quota = StatusCard("Token Plan 余量")
         self.card_copilot_quota = StatusCard("GitHub Copilot 余量")
-        self.card_speed = StatusCard("Token 速度")
         for card in (
             self.card_deepseek,
             self.card_token_plan_quota,
             self.card_copilot_quota,
-            self.card_speed,
         ):
             usage_row.addWidget(card, 1)
         root.addLayout(usage_row)
@@ -1189,7 +1187,6 @@ class MainWindow(QMainWindow):
         deepseek = data.get("deepseek") or {}
         token_plan = data.get("token_plan") or {}
         copilot = data.get("copilot") or {}
-        speed = data.get("speed")
         if deepseek.get("ok"):
             state = "ok" if deepseek.get("available") else "warn"
             if deepseek.get("stale"):
@@ -1242,12 +1239,6 @@ class MainWindow(QMainWindow):
         else:
             self.card_copilot_quota.set_state("不可用", usage.copilot_detail(copilot), "bad")
 
-        latest = (speed or {}).get("latest") if isinstance(speed, dict) else None
-        live = (speed or {}).get("live") if isinstance(speed, dict) else None
-        if isinstance(latest, dict) or isinstance(live, dict):
-            self.card_speed.set_state(usage.speed_value(speed), usage.speed_detail(speed), "ok")
-        else:
-            self.card_speed.set_state("暂无速度", usage.speed_detail(speed), "idle")
         monitor = usage.read_live_speed()
         if not (isinstance(monitor, dict) and monitor.get("fresh")):
             self.speed_series.update(data)
@@ -1260,17 +1251,6 @@ class MainWindow(QMainWindow):
         series = live.get("series") or []
         if series:
             self.speed_chart.set_points(series)
-        if live.get("active") and live.get("tokens_per_second") is not None:
-            value = usage._to_float(live.get("tokens_per_second"))
-            if value > 0:
-                parts = [f"实时 {value:.0f} tok/s"]
-                if live.get("estimated_tokens"):
-                    parts.append(f"已输出 {int(live['estimated_tokens'])} tok")
-                if live.get("ttft") is not None:
-                    parts.append(f"首字 {float(live['ttft']):.2f}s")
-                if live.get("model"):
-                    parts.append(str(live["model"]))
-                self.card_speed.set_state(f"{value:.0f} tok/s", " · ".join(parts), "ok")
 
     def closeEvent(self, event) -> None:
         if self._command_worker is not None and self._command_worker.isRunning():

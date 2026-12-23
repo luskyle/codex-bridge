@@ -312,6 +312,21 @@ class UsageTests(unittest.TestCase):
         self.assertTrue(live["active"])
         self.assertEqual(live["series"], [(1.0, 10.0), (2.0, 123.4)])
 
+    def test_read_speed_heatmap_parses_valid_buckets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "speed-heatmap.json"
+            path.write_text(json.dumps({
+                "values": [
+                    [1000, 50.5],
+                    [1004, 0],
+                    [1008, "bad"],
+                    [1012, 120],
+                ]
+            }))
+            with patch.object(usage, "LIVE_HEATMAP_FILE", path):
+                values = usage.read_speed_heatmap()
+        self.assertEqual(values, [(1000.0, 50.5), (1012.0, 120.0)])
+
     def test_get_speed_prefers_fresh_gateway_monitor_speed(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "live-speed.json"

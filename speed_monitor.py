@@ -30,9 +30,13 @@ LOGGER = logging.getLogger("codex_bridge_speed_monitor")
 
 SPEED_DIR = Path.home() / ".config" / "copilot-chatgpt"
 SPEED_FILE = SPEED_DIR / "live-speed.json"
+SPEED_HEATMAP_FILE = SPEED_DIR / "speed-heatmap.json"
 SAMPLE_INTERVAL = 1.0
 WINDOW_SECONDS = 3.0
 SERIES_LIMIT = 240
+HEATMAP_BUCKET_SECONDS = 4
+HEATMAP_WINDOW_SECONDS = 24 * 3600
+HEATMAP_MAX_POINTS = HEATMAP_WINDOW_SECONDS // HEATMAP_BUCKET_SECONDS
 MAX_REQUESTS = 8
 
 NON_TEXT_DELTA_TYPES = {"response.audio.delta"}
@@ -126,16 +130,77 @@ def _sse_events(event: Any) -> list[dict]:
 
 
 class LiveSpeedTracker:
-    def __init__(self, clock=time.monotonic, wall=time.time) -> None:
+    def __init__(
+        self, clock=time.monotonic, wall=time.time, load_heatmap: bool = False
+    ) -> None:
         self.clock = clock
         self.wall = wall
         self.lock = threading.RLock()
         self.requests: collections.OrderedDict[str, dict] = collections.OrderedDict()
         self.series: collections.deque[tuple[float, float]] = collections.deque(maxlen=SERIES_LIMIT)
+        self.heatmap: collections.deque[tuple[float, float]] = collections.deque(
+            maxlen=HEATMAP_MAX_POINTS
+        )
+        self._heatmap_bucket: float | None = None
+        self._heatmap_speeds: list[float] = []
         self._thread: threading.Thread | None = None
         self._started_lock = threading.Lock()
         self._last_model = ""
         self._last_state: dict = {"estimated_tokens": 0, "elapsed": 0.0, "ttft": None}
+        if load_heatmap:
+            self._load_heatmap()
+
+    def _load_heatmap(self) -> None:
+        try:
+            data = json.loads(SPEED_HEATMAP_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        cutoff = self.wall() - HEATMAP_WINDOW_SECONDS
+        values = []
+        for point in data.get("values") or []:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                continue
+            ts, value = point
+            if isinstance(ts, bool) or isinstance(value, bool):
+                continue
+            if not isinstance(ts, (int, float)) or not isinstance(value, (int, float)):
+                continue
+            if float(ts) >= cutoff and float(value) > 0:
+                values.append((float(ts), round(float(value), 1)))
+        values.sort()
+        self.heatmap.extend(values[-HEATMAP_MAX_POINTS:])
+
+    def _prune_heatmap(self, wall: float) -> None:
+        cutoff = wall - HEATMAP_WINDOW_SECONDS
+        while self.heatmap and self.heatmap[0][0] < cutoff:
+            self.heatmap.popleft()
+
+    def _record_heatmap(self, wall: float, speed: float) -> bool:
+        bucket = float(int(wall) // HEATMAP_BUCKET_SECONDS * HEATMAP_BUCKET_SECONDS)
+        recorded = False
+        if self._heatmap_bucket is None:
+            self._heatmap_bucket = bucket
+        elif bucket != self._heatmap_bucket:
+            if self._heatmap_speeds:
+                average = sum(self._heatmap_speeds) / len(self._heatmap_speeds)
+                if average > 0:
+                    self.heatmap.append((self._heatmap_bucket, round(average, 1)))
+                    recorded = True
+            self._heatmap_bucket = bucket
+            self._heatmap_speeds = []
+        self._heatmap_speeds.append(max(0.0, float(speed)))
+        self._prune_heatmap(wall)
+        return recorded
+
+    def _heatmap_payload(self, wall: float) -> dict:
+        return {
+            "updated_at": wall,
+            "bucket_seconds": HEATMAP_BUCKET_SECONDS,
+            "window_seconds": HEATMAP_WINDOW_SECONDS,
+            "values": [[ts, value] for ts, value in self.heatmap],
+        }
 
     def ensure_thread(self) -> None:
         with self._started_lock:
@@ -346,6 +411,9 @@ class LiveSpeedTracker:
                 }
             speed = round(float(current["speed"]), 1)
             self.series.append((round(wall, 3), speed))
+            heatmap_payload = None
+            if self._record_heatmap(wall, speed):
+                heatmap_payload = self._heatmap_payload(wall)
             payload = {
                 "updated_at": wall,
                 "tokens_per_second": speed,
@@ -357,29 +425,35 @@ class LiveSpeedTracker:
                 "series": [[ts, value] for ts, value in self.series],
             }
         _atomic_write_speed(payload)
+        if heatmap_payload is not None:
+            _atomic_write_json(SPEED_HEATMAP_FILE, heatmap_payload)
         return payload
 
 
-def _atomic_write_speed(payload: dict) -> None:
+def _atomic_write_json(path: Path, payload: dict) -> None:
     try:
-        SPEED_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=".live-speed.", dir=SPEED_DIR)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as file:
                 json.dump(payload, file, ensure_ascii=False)
-            os.replace(name, SPEED_FILE)
+            os.replace(name, path)
         finally:
             if os.path.exists(name):
                 os.unlink(name)
     except OSError:  # pragma: no cover - disk failures must not affect requests
-        LOGGER.debug("speed monitor could not write %s", SPEED_FILE, exc_info=True)
+        LOGGER.debug("speed monitor could not write %s", path, exc_info=True)
+
+
+def _atomic_write_speed(payload: dict) -> None:
+    _atomic_write_json(SPEED_FILE, payload)
 
 
 class SpeedMonitorCallback(CustomLogger):
     def __init__(self) -> None:
         super().__init__()
-        self.tracker = LiveSpeedTracker()
+        self.tracker = LiveSpeedTracker(load_heatmap=True)
         self.tracker.ensure_thread()
 
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):

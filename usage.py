@@ -27,6 +27,7 @@ TOKEN_PLAN_ENV = CONFIG / "token-plan.env"
 TOKEN_FILE = CONFIG / "github-token" / "access-token"
 CACHE_FILE = CONFIG / "usage-cache.json"
 LIVE_SPEED_FILE = CONFIG / "live-speed.json"
+LIVE_HEATMAP_FILE = CONFIG / "speed-heatmap.json"
 SESSIONS = HOME / ".codex" / "sessions"
 
 DEEPSEEK_URL = "https://api.deepseek.com/user/balance"
@@ -837,6 +838,28 @@ def read_live_speed(max_age: float = LIVE_SPEED_MAX_AGE) -> dict | None:
         "ttft": float(ttft) if ttft is not None else None,
         "series": series,
     }
+
+
+def read_speed_heatmap() -> list[tuple[float, float]]:
+    """Read the 24-hour 4-second average speed buckets written by speed_monitor.py."""
+    try:
+        data = json.loads(LIVE_HEATMAP_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    points: list[tuple[float, float]] = []
+    for item in data.get("values") or []:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        ts, value = item
+        if isinstance(ts, bool) or isinstance(value, bool):
+            continue
+        if not isinstance(ts, (int, float)) or not isinstance(value, (int, float)):
+            continue
+        if float(value) > 0:
+            points.append((float(ts), float(value)))
+    return points
 
 
 def _monitor_live_speed() -> dict | None:

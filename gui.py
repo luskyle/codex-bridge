@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QDesktopServices,
     QFont,
     QGuiApplication,
+    QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -56,6 +58,29 @@ SPEED_ACCENT = QColor("#2563eb")
 SPEED_GRID = QColor("#e2e8f0")
 SPEED_TEXT = QColor("#64748b")
 SPEED_BG = QColor("#ffffff")
+SPEED_HEATMAP_COLS = 900
+SPEED_HEATMAP_ROWS = 24
+SPEED_HEATMAP_BUCKET_SECONDS = 4
+SPEED_HEATMAP_SIZE_HINT = QSize(640, 176)
+SPEED_HEATMAP_COLORS = (
+    "#ebedf0",
+    "#dbeafe",
+    "#93c5fd",
+    "#60a5fa",
+    "#3b82f6",
+    "#1d4ed8",
+    "#1e3a8a",
+)
+SPEED_HEATMAP_LABELS = ("0", "100", "200", "300", "400", "500", ">500")
+
+
+def _heatmap_level(value: float) -> int:
+    if value <= 0:
+        return 0
+    for level, threshold in enumerate((100, 200, 300, 400, 500), start=1):
+        if value <= threshold:
+            return level
+    return len(SPEED_HEATMAP_COLORS) - 1
 
 
 class SpeedSeries:
@@ -290,6 +315,237 @@ class SpeedChart(QWidget):
         )
         painter.end()
 
+
+
+class TokenHeatmap(QWidget):
+    """24-hour heatmap of 4-second average token speeds painted with QPainter."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._values: dict[int, float] = {}
+        self._now = time.time()
+        self._first_hour = (
+            int(self._now) // 3600 - (SPEED_HEATMAP_ROWS - 1)
+        ) * 3600
+        self._image: QImage | None = None
+        self._hover: tuple[int, int] | None = None
+        self.setMinimumHeight(SPEED_HEATMAP_SIZE_HINT.height())
+        self.setMouseTracking(True)
+        self.setObjectName("tokenHeatmap")
+
+    def sizeHint(self) -> QSize:
+        return SPEED_HEATMAP_SIZE_HINT
+
+    def set_values(self, values, now: float | None = None) -> None:
+        now = float(time.time() if now is None else now)
+        mapping: dict[int, float] = {}
+        for item in values or []:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            ts, value = item
+            if isinstance(ts, bool) or isinstance(value, bool):
+                continue
+            if not isinstance(ts, (int, float)) or not isinstance(value, (int, float)):
+                continue
+            if float(value) <= 0:
+                continue
+            bucket = int(ts) // SPEED_HEATMAP_BUCKET_SECONDS * SPEED_HEATMAP_BUCKET_SECONDS
+            mapping[bucket] = float(value)
+        first_hour = (int(now) // 3600 - (SPEED_HEATMAP_ROWS - 1)) * 3600
+        if (
+            mapping == self._values
+            and first_hour == self._first_hour
+            and self._image is not None
+        ):
+            self._now = now
+            return
+        end_hour = first_hour + SPEED_HEATMAP_ROWS * 3600
+        self._values = {
+            ts: value for ts, value in mapping.items() if first_hour <= ts < end_hour
+        }
+        self._now = now
+        self._first_hour = first_hour
+        self._image = self._build_image()
+        self.update()
+
+    def _build_image(self) -> QImage:
+        image = QImage(
+            SPEED_HEATMAP_COLS,
+            SPEED_HEATMAP_ROWS,
+            QImage.Format.Format_RGB32,
+        )
+        image.fill(QColor(SPEED_HEATMAP_COLORS[0]))
+        for ts, value in self._values.items():
+            hour_start = ts - ts % 3600
+            row = (hour_start - self._first_hour) // 3600
+            col = (ts - hour_start) // SPEED_HEATMAP_BUCKET_SECONDS
+            if 0 <= row < SPEED_HEATMAP_ROWS and 0 <= col < SPEED_HEATMAP_COLS:
+                color = QColor(SPEED_HEATMAP_COLORS[_heatmap_level(value)])
+                image.setPixelColor(col, row, color)
+        return image
+
+    def values(self) -> dict[int, float]:
+        return dict(self._values)
+
+    def _plot_rect(self) -> tuple[float, float, float, float]:
+        left, right, top, bottom = 44.0, 12.0, 26.0, 20.0
+        plot_left = left
+        plot_top = top
+        plot_width = max(1.0, float(self.width()) - left - right)
+        plot_height = max(1.0, float(self.height()) - top - bottom)
+        return plot_left, plot_top, plot_width, plot_height
+
+    def cell_at(self, x: float, y: float) -> tuple[int, int] | None:
+        plot_left, plot_top, plot_width, plot_height = self._plot_rect()
+        if not (
+            plot_left <= x < plot_left + plot_width
+            and plot_top <= y < plot_top + plot_height
+        ):
+            return None
+        col = int((x - plot_left) / plot_width * SPEED_HEATMAP_COLS)
+        row = int((y - plot_top) / plot_height * SPEED_HEATMAP_ROWS)
+        col = min(SPEED_HEATMAP_COLS - 1, max(0, col))
+        row = min(SPEED_HEATMAP_ROWS - 1, max(0, row))
+        return row, col
+
+    def cell_info(self, row: int, col: int) -> tuple[int, float]:
+        ts = self._first_hour + row * 3600 + col * SPEED_HEATMAP_BUCKET_SECONDS
+        return ts, self._values.get(ts, 0.0)
+
+    def tooltip_for_cell(self, row: int, col: int) -> str:
+        ts, speed = self.cell_info(row, col)
+        start = time.strftime("%m-%d %H:%M:%S", time.localtime(ts))
+        end = time.strftime(
+            "%H:%M:%S", time.localtime(ts + SPEED_HEATMAP_BUCKET_SECONDS)
+        )
+        return f"{start}–{end}  平均 {speed:.1f} tok/s"
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        cell = self.cell_at(event.position().x(), event.position().y())
+        if cell != self._hover:
+            self._hover = cell
+            self.update()
+            if cell is None:
+                QToolTip.hideText()
+            else:
+                QToolTip.showText(
+                    event.globalPosition().toPoint(),
+                    self.tooltip_for_cell(*cell),
+                    self,
+                )
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._hover is not None:
+            self._hover = None
+            self.update()
+        QToolTip.hideText()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.fillRect(self.rect(), SPEED_BG)
+        plot_left, plot_top, plot_width, plot_height = self._plot_rect()
+        plot_right = plot_left + plot_width
+        plot_bottom = plot_top + plot_height
+
+        label_font = QFont(self.font())
+        label_font.setPointSizeF(max(7.5, label_font.pointSizeF() - 1.5))
+        painter.setFont(label_font)
+        painter.setPen(SPEED_TEXT)
+        painter.drawText(
+            QRectF(8.0, 0.0, plot_width, 20.0),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+            "每点 = 4 秒平均速度（最近 24 小时）",
+        )
+        metrics = painter.fontMetrics()
+        swatch = 10.0
+        item_gap = 8.0
+        widths = [
+            swatch + 4.0 + metrics.horizontalAdvance(label) + item_gap
+            for label in SPEED_HEATMAP_LABELS
+        ]
+        x = plot_right - sum(widths)
+        for label, color, item_width in zip(
+            SPEED_HEATMAP_LABELS, SPEED_HEATMAP_COLORS, widths
+        ):
+            painter.fillRect(QRectF(x, 6.0, swatch, swatch), QColor(color))
+            painter.setPen(SPEED_TEXT)
+            painter.drawText(
+                QRectF(x + swatch + 4.0, 2.0, item_width - swatch - 4.0, 18.0),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                label,
+            )
+            x += item_width
+
+        if self._image is not None:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.drawImage(
+                QRectF(plot_left, plot_top, plot_width, plot_height), self._image
+            )
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        row_height = plot_height / SPEED_HEATMAP_ROWS
+        painter.setPen(QPen(QColor(255, 255, 255, 170), 0.7))
+        for row in range(1, SPEED_HEATMAP_ROWS):
+            y = plot_top + row * row_height
+            painter.drawLine(QPointF(plot_left, y), QPointF(plot_right, y))
+        painter.setPen(QPen(SPEED_GRID, 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(plot_left, plot_top, plot_width, plot_height))
+
+        if not self._values:
+            painter.setPen(SPEED_TEXT)
+            painter.drawText(
+                QRectF(plot_left, plot_top, plot_width, plot_height),
+                int(Qt.AlignmentFlag.AlignCenter),
+                "暂无 24 小时速度数据，生成时每 4 秒记录一个点",
+            )
+
+        painter.setFont(label_font)
+        painter.setPen(SPEED_TEXT)
+        for row in range(0, SPEED_HEATMAP_ROWS, 4):
+            hour = time.localtime(self._first_hour + row * 3600).tm_hour
+            y = plot_top + (row + 0.5) * row_height
+            painter.drawText(
+                QRectF(4.0, y - 7.0, plot_left - 10.0, 14.0),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                f"{hour:02d}:00",
+            )
+        label_width = 34.0
+        for minute in range(0, 61, 10):
+            col = min(
+                SPEED_HEATMAP_COLS - 1,
+                minute * 60 // SPEED_HEATMAP_BUCKET_SECONDS,
+            )
+            x = plot_left + (col / SPEED_HEATMAP_COLS) * plot_width
+            left = min(
+                max(plot_left, x - label_width / 2.0),
+                plot_right - label_width,
+            )
+            painter.drawText(
+                QRectF(left, plot_bottom + 2.0, label_width, 16.0),
+                int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+                f"{minute}分",
+            )
+
+        if self._hover is not None:
+            row, col = self._hover
+            col_width = plot_width / SPEED_HEATMAP_COLS
+            x = plot_left + col * col_width
+            y = plot_top + row * row_height
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#f97316"), 1.5))
+            painter.drawRect(
+                QRectF(
+                    x - 1.0,
+                    y - 1.0,
+                    max(3.0, col_width + 2.0),
+                    max(3.0, row_height + 2.0),
+                )
+            )
+        painter.end()
 
 
 def _python_has_modules(python: Path, modules: tuple[str, ...]) -> bool:
@@ -622,6 +878,13 @@ class MainWindow(QMainWindow):
         self.speed_chart = SpeedChart()
         speed_layout.addWidget(self.speed_chart)
         root.addWidget(speed_box)
+
+        heatmap_box = QGroupBox("Token 热力图（24 小时，每 4 秒平均速度）")
+        heatmap_layout = QVBoxLayout(heatmap_box)
+        heatmap_layout.setContentsMargins(10, 10, 10, 10)
+        self.token_heatmap = TokenHeatmap()
+        heatmap_layout.addWidget(self.token_heatmap)
+        root.addWidget(heatmap_box)
 
         controls = QGroupBox("服务与模型")
         controls_layout = QGridLayout(controls)
@@ -1256,11 +1519,11 @@ class MainWindow(QMainWindow):
 
     def refresh_live_speed(self) -> None:
         live = usage.read_live_speed()
-        if not isinstance(live, dict) or not live.get("fresh"):
-            return
-        series = live.get("series") or []
-        if series:
-            self.speed_chart.set_points(series)
+        if isinstance(live, dict) and live.get("fresh"):
+            series = live.get("series") or []
+            if series:
+                self.speed_chart.set_points(series)
+        self.token_heatmap.set_values(usage.read_speed_heatmap())
 
     def closeEvent(self, event) -> None:
         if self._command_worker is not None and self._command_worker.isRunning():

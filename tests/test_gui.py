@@ -114,6 +114,15 @@ class GuiHelperTests(unittest.TestCase):
         latest, peak, average = gui._speed_stats([(1, 0), (2, 0)])
         self.assertEqual((latest, peak, average), (0.0, 0.0, 0.0))
 
+    def test_heatmap_levels_cap_at_500(self):
+        self.assertEqual(gui._heatmap_level(0), 0)
+        self.assertEqual(gui._heatmap_level(50), 1)
+        self.assertEqual(gui._heatmap_level(100), 1)
+        self.assertEqual(gui._heatmap_level(101), 2)
+        self.assertEqual(gui._heatmap_level(500), 5)
+        self.assertEqual(gui._heatmap_level(501), 6)
+        self.assertEqual(gui._heatmap_level(9999), 6)
+
     def test_nice_ceiling_rounds_up(self):
         self.assertEqual(gui._nice_ceiling(0), 10.0)
         self.assertEqual(gui._nice_ceiling(7), 10.0)

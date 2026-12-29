@@ -13,25 +13,31 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
+    QFontDatabase,
     QGuiApplication,
+    QIcon,
     QImage,
     QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
 )
+try:
+    from PySide6.QtSvg import QSvgRenderer
+except ImportError:  # pragma: no cover - QtSvg ships with PySide6
+    QSvgRenderer = None
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -40,6 +46,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -55,6 +62,9 @@ import usage
 
 PROJECT_DIR = Path(__file__).resolve().parent
 BRIDGE_SCRIPT = PROJECT_DIR / "bridge.py"
+ASSETS_DIR = PROJECT_DIR / "assets"
+APP_ICON = ASSETS_DIR / "codex-bridge.svg"
+CHEVRON_DOWN = ASSETS_DIR / "chevron-down.svg"
 DEFAULT_KEYS_FILE = PROJECT_DIR / "local-keys.env"
 PORTABLE_KEY_NAMES = (
     "API_GPT_DEEPSEEK",
@@ -98,6 +108,129 @@ SPEED_HEATMAP_COLORS = (
     "#991b1b",
 )
 SPEED_HEATMAP_LABELS = ("0", "100", "200", "300", "400", "500", ">500")
+STATE_COLORS = {
+    "ok": "#16a34a",
+    "warn": "#d97706",
+    "bad": "#dc2626",
+    "idle": "#94a3b8",
+}
+PROVIDER_TONES = {
+    "DeepSeek": "blue",
+    "Token Plan": "violet",
+    "GitHub Copilot": "slate",
+}
+NAV_ICON_PATHS = {
+    "overview": (
+        '<rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/>'
+        '<rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/>'
+        '<rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/>'
+        '<rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>'
+    ),
+    "models": (
+        '<path d="M12 3.5 20 7.5 12 11.5 4 7.5 12 3.5Z"/>'
+        '<path d="M4 12l8 4 8-4"/>'
+        '<path d="M4 16.5l8 4 8-4"/>'
+    ),
+    "credentials": (
+        '<circle cx="8.5" cy="12" r="4"/>'
+        '<path d="M12.5 12h8"/>'
+        '<path d="M17 12v3"/>'
+        '<path d="M20.5 12v2.5"/>'
+    ),
+    "service": (
+        '<rect x="3.5" y="4" width="17" height="7" rx="2"/>'
+        '<rect x="3.5" y="13" width="17" height="7" rx="2"/>'
+        '<path d="M7 7.5h.01"/><path d="M7 16.5h.01"/>'
+    ),
+    "logs": (
+        '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>'
+        '<path d="M7.5 9.5 10 12l-2.5 2.5"/><path d="M12.5 15h4"/>'
+    ),
+}
+
+
+def _dot_style(state: str) -> str:
+    color = STATE_COLORS.get(state, STATE_COLORS["idle"])
+    return f"background: {color}; border-radius: 5px;"
+
+
+def _nav_icon(name: str) -> QIcon:
+    icon = QIcon()
+    if QSvgRenderer is None:
+        return icon
+    paths = NAV_ICON_PATHS.get(name, "")
+
+    def render(tone: str) -> QPixmap:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" '
+            f'fill="none" stroke="{tone}" stroke-width="1.8" stroke-linecap="round" '
+            f'stroke-linejoin="round">{paths}</svg>'
+        )
+        renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+        pixmap = QPixmap(36, 36)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        renderer.render(painter)
+        painter.end()
+        pixmap.setDevicePixelRatio(2.0)
+        return pixmap
+
+    icon.addPixmap(render("#93a3bd"), QIcon.Mode.Normal, QIcon.State.Off)
+    icon.addPixmap(render("#ffffff"), QIcon.Mode.Normal, QIcon.State.On)
+    icon.addPixmap(render("#5b6b86"), QIcon.Mode.Disabled, QIcon.State.Off)
+    return icon
+
+
+def _ui_font() -> QFont:
+    available = set(QFontDatabase.families())
+    for family in (
+        "PingFang SC",
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "Source Han Sans SC",
+        "WenQuanYi Micro Hei",
+    ):
+        if family in available:
+            font = QFont(family)
+            font.setPointSize(10)
+            return font
+    font = QFont()
+    font.setPointSize(10)
+    return font
+
+
+def _logo_pixmap(size: int) -> QPixmap:
+    if QSvgRenderer is None or not APP_ICON.exists():
+        return QPixmap()
+    renderer = QSvgRenderer(str(APP_ICON))
+    ratio = 2.0
+    pixmap = QPixmap(int(size * ratio), int(size * ratio))
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    renderer.render(painter)
+    painter.end()
+    pixmap.setDevicePixelRatio(ratio)
+    return pixmap
+
+
+def _app_icon() -> QIcon:
+    icon = QIcon()
+    for size in (16, 24, 32, 48, 64, 128):
+        pixmap = _logo_pixmap(size)
+        if not pixmap.isNull():
+            icon.addPixmap(pixmap)
+    if icon.isNull():
+        icon = QIcon(str(APP_ICON))
+    return icon
+
+
+def _split_card_value(value: str) -> tuple[str, str]:
+    index = value.find("（")
+    if index > 0 and value.endswith("）"):
+        return value[:index].strip(), value[index + 1 : -1].strip()
+    return value, ""
 
 
 def _heatmap_level(value: float) -> int:
@@ -954,29 +1087,80 @@ class CommandWorker(QThread):
             self.completed.emit(-1, str(error))
 
 
+class Panel(QFrame):
+    """Card-style container with an optional title and description."""
+
+    def __init__(
+        self,
+        title: str = "",
+        description: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("panel")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(20, 18, 20, 18)
+        self.body.setSpacing(12)
+        if title:
+            header = QHBoxLayout()
+            header.setSpacing(8)
+            title_label = QLabel(title)
+            title_label.setObjectName("panelTitle")
+            header.addWidget(title_label)
+            header.addStretch(1)
+            self.body.addLayout(header)
+        if description:
+            description_label = QLabel(description)
+            description_label.setObjectName("panelDescription")
+            description_label.setWordWrap(True)
+            self.body.addWidget(description_label)
+
 class StatusCard(QFrame):
     def __init__(self, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("card")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(5)
+        layout.setSpacing(6)
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self.dot = QFrame()
+        self.dot.setFixedSize(10, 10)
+        self.dot.setStyleSheet(_dot_style("idle"))
         title_label = QLabel(title)
         title_label.setObjectName("cardTitle")
+        header.addWidget(self.dot)
+        header.addWidget(title_label, 1)
+        layout.addLayout(header)
         self.value = QLabel("检查中…")
         self.value.setObjectName("cardValue")
+        self.value.setWordWrap(True)
         self.detail = QLabel("")
         self.detail.setObjectName("cardDetail")
         self.detail.setWordWrap(True)
-        layout.addWidget(title_label)
         layout.addWidget(self.value)
         layout.addWidget(self.detail)
+        layout.addStretch(1)
+        self.setProperty("state", "idle")
 
     def set_state(self, value: str, detail: str, state: str) -> None:
-        colors = {"ok": "#15803d", "warn": "#b45309", "bad": "#b91c1c", "idle": "#64748b"}
-        self.value.setText(value)
-        self.value.setStyleSheet(f"color: {colors.get(state, colors['idle'])};")
-        self.detail.setText(detail)
+        main, suffix = _split_card_value(value)
+        self.value.setText(main)
+        self.value.setProperty("state", state)
+        if len(main) >= 28:
+            self.value.setProperty("compact", "more")
+        elif len(main) >= 18:
+            self.value.setProperty("compact", "true")
+        else:
+            self.value.setProperty("compact", "")
+        self.value.style().unpolish(self.value)
+        self.value.style().polish(self.value)
+        detail_text = detail
+        if suffix and suffix not in detail:
+            detail_text = f"{suffix} · {detail}" if detail else suffix
+        self.detail.setText(detail_text)
+        self.dot.setStyleSheet(_dot_style(state))
         self.setProperty("state", state)
         self.style().unpolish(self)
         self.style().polish(self)
@@ -997,20 +1181,25 @@ class ModelListRow(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
         text_layout = QVBoxLayout()
-        text_layout.setSpacing(2)
+        text_layout.setSpacing(3)
         self.name_label = QLabel(display)
         self.name_label.setObjectName("modelName")
-        meta_parts = [slug, provider]
-        if family:
-            meta_parts.append(family)
-        self.meta_label = QLabel("  ·  ".join(meta_parts))
+        self.meta_label = QLabel(slug)
         self.meta_label.setObjectName("modelMeta")
         text_layout.addWidget(self.name_label)
         text_layout.addWidget(self.meta_label)
         layout.addLayout(text_layout, 1)
-        self.default_badge = QLabel("当前默认")
+        self.provider_badge = QLabel(provider)
+        self.provider_badge.setObjectName("providerBadge")
+        self.provider_badge.setProperty("tone", PROVIDER_TONES.get(provider, "slate"))
+        layout.addWidget(self.provider_badge)
+        if family:
+            self.family_badge = QLabel(family)
+            self.family_badge.setObjectName("familyBadge")
+            layout.addWidget(self.family_badge)
+        self.default_badge = QLabel("默认")
         self.default_badge.setObjectName("modelBadge")
         self.default_badge.setVisible(is_default)
         layout.addWidget(self.default_badge)
@@ -1025,12 +1214,44 @@ class ModelListRow(QFrame):
         self.default_badge.setVisible(is_default)
 
 
+class UsageCard(StatusCard):
+    """Status card with an optional remaining-quota progress bar."""
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(title, parent)
+        self.progress = QProgressBar()
+        self.progress.setObjectName("usageProgress")
+        self.progress.setRange(0, 1000)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.setVisible(False)
+        self.layout().insertWidget(2, self.progress)
+
+    def set_state(self, value: str, detail: str, state: str) -> None:
+        super().set_state(value, detail, state)
+        self.progress.setVisible(False)
+
+    def set_quota(self, value: str, detail: str, state: str, percent: float | None) -> None:
+        super().set_state(value, detail, state)
+        if percent is None:
+            self.progress.setVisible(False)
+            return
+        clamped = max(0.0, min(100.0, float(percent)))
+        self.progress.setValue(int(round(clamped * 10)))
+        self.progress.setProperty("state", state)
+        self.progress.style().unpolish(self.progress)
+        self.progress.style().polish(self.progress)
+        self.progress.setVisible(True)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Codex Bridge")
-        self.resize(1180, 820)
-        self.setMinimumSize(980, 680)
+        self.setWindowIcon(_app_icon())
+        self.setFont(_ui_font())
+        self.resize(1220, 860)
+        self.setMinimumSize(1100, 720)
         self.status: Status | None = None
         self.busy = False
         self._status_worker: StatusWorker | None = None
@@ -1043,10 +1264,15 @@ class MainWindow(QMainWindow):
         self._action_warning = ""
         self._login_banner_url = ""
         self._auto_sync_started = False
+        self._status_text = ""
+        self._page_header_actions: dict[str, QHBoxLayout] = {}
         self.speed_series = SpeedSeries()
 
         self._build_ui()
         self._apply_style()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self._clear_toast)
 
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self.refresh_status)
@@ -1074,7 +1300,7 @@ class MainWindow(QMainWindow):
 
         self._banner_wrap = QWidget()
         banner_layout = QVBoxLayout(self._banner_wrap)
-        banner_layout.setContentsMargins(24, 16, 24, 0)
+        banner_layout.setContentsMargins(32, 18, 32, 0)
         self.login_banner = QLabel()
         self.login_banner.setObjectName("banner")
         self.login_banner.setWordWrap(True)
@@ -1087,53 +1313,109 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.stack.setObjectName("pageStack")
         content_layout.addWidget(self.stack, 1)
+        content_layout.addWidget(self._build_footer())
         outer.addWidget(content, 1)
 
         self.stack.addWidget(self._build_overview_page())
         self.stack.addWidget(self._build_models_page())
         self.stack.addWidget(self._build_credentials_page())
-        self.stack.addWidget(self._build_monitor_page())
         self.stack.addWidget(self._build_service_page())
         self.stack.addWidget(self._build_logs_page())
         self._connect_signals()
         self._switch_page(0)
 
+    def _build_footer(self) -> QWidget:
+        footer = QFrame()
+        footer.setObjectName("footer")
+        footer.setFixedHeight(38)
+        layout = QHBoxLayout(footer)
+        layout.setContentsMargins(32, 0, 32, 0)
+        layout.setSpacing(8)
+        self.footer_status = QLabel("就绪")
+        self.footer_status.setObjectName("footerStatus")
+        layout.addWidget(self.footer_status, 1)
+        self.footer_endpoint = QLabel(
+            f"本地网关 127.0.0.1:{bridge.PORT}"
+        )
+        self.footer_endpoint.setObjectName("footerMeta")
+        layout.addWidget(self.footer_endpoint)
+        return footer
+
     def _build_sidebar(self) -> QWidget:
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(220)
+        sidebar.setFixedWidth(232)
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(16, 24, 16, 18)
-        layout.setSpacing(6)
+        layout.setContentsMargins(16, 22, 16, 18)
+        layout.setSpacing(4)
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(10)
+        logo = QLabel()
+        logo.setObjectName("sidebarLogo")
+        logo.setFixedSize(36, 36)
+        logo.setPixmap(_logo_pixmap(36))
+        brand_row.addWidget(logo)
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
         brand = QLabel("Codex Bridge")
         brand.setObjectName("sidebarBrand")
         tag = QLabel("本地模型网关控制台")
         tag.setObjectName("sidebarTag")
-        layout.addWidget(brand)
-        layout.addWidget(tag)
-        layout.addSpacing(20)
+        brand_text.addWidget(brand)
+        brand_text.addWidget(tag)
+        brand_row.addLayout(brand_text)
+        brand_row.addStretch(1)
+        layout.addLayout(brand_row)
+        layout.addSpacing(18)
         self.nav_buttons: list[QPushButton] = []
-        for index, label in enumerate(("概览", "模型", "凭据", "监控", "服务", "日志")):
+        pages = (
+            ("overview", "概览"),
+            ("models", "模型"),
+            ("credentials", "凭据"),
+            ("service", "服务"),
+            ("logs", "日志"),
+        )
+        for index, (icon_name, label) in enumerate(pages):
             button = QPushButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
+            button.setIcon(_nav_icon(icon_name))
+            button.setIconSize(QSize(18, 18))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda checked=False, i=index: self._switch_page(i))
             layout.addWidget(button)
             self.nav_buttons.append(button)
+        layout.addSpacing(6)
+        divider = QFrame()
+        divider.setObjectName("sidebarDivider")
+        divider.setFixedHeight(1)
+        layout.addWidget(divider)
+        layout.addSpacing(10)
+        status_box = QFrame()
+        status_box.setObjectName("sidebarStatusBox")
+        status_layout = QVBoxLayout(status_box)
+        status_layout.setContentsMargins(12, 10, 12, 10)
+        status_layout.setSpacing(4)
+        self.sidebar_status_title = QLabel("正在检查状态…")
+        self.sidebar_status_title.setObjectName("sidebarStatusTitle")
+        self.sidebar_status_detail = QLabel("")
+        self.sidebar_status_detail.setObjectName("sidebarStatusDetail")
+        self.sidebar_status_detail.setWordWrap(True)
+        status_layout.addWidget(self.sidebar_status_title)
+        status_layout.addWidget(self.sidebar_status_detail)
+        layout.addWidget(status_box)
         layout.addStretch(1)
-        self.sidebar_status = QLabel("正在检查状态…")
-        self.sidebar_status.setObjectName("sidebarStatus")
-        self.sidebar_status.setWordWrap(True)
-        layout.addWidget(self.sidebar_status)
         return sidebar
 
-    def _page(self, title: str, subtitle: str, scroll: bool = True) -> tuple[QWidget, QVBoxLayout]:
+    def _page(
+        self, title: str, subtitle: str, scroll: bool = True
+    ) -> tuple[QWidget, QVBoxLayout]:
         if scroll:
             container = QScrollArea()
             container.setWidgetResizable(True)
             container.setFrameShape(QFrame.Shape.NoFrame)
             container.setObjectName("pageScroll")
+            container.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             inner = QWidget()
             inner.setObjectName("page")
             container.setWidget(inner)
@@ -1142,15 +1424,25 @@ class MainWindow(QMainWindow):
             container.setObjectName("page")
             inner = container
         layout = QVBoxLayout(inner)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(16)
+        layout.setContentsMargins(32, 26, 32, 28)
+        layout.setSpacing(18)
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        text_box = QVBoxLayout()
+        text_box.setSpacing(4)
         title_label = QLabel(title)
         title_label.setObjectName("pageTitle")
         subtitle_label = QLabel(subtitle)
         subtitle_label.setObjectName("pageSubtitle")
         subtitle_label.setWordWrap(True)
-        layout.addWidget(title_label)
-        layout.addWidget(subtitle_label)
+        text_box.addWidget(title_label)
+        text_box.addWidget(subtitle_label)
+        header.addLayout(text_box, 1)
+        header_actions = QHBoxLayout()
+        header_actions.setSpacing(8)
+        header.addLayout(header_actions)
+        self._page_header_actions[title] = header_actions
+        layout.addLayout(header)
         return container, layout
 
     def _section_title(self, text: str) -> QLabel:
@@ -1158,30 +1450,34 @@ class MainWindow(QMainWindow):
         label.setObjectName("sectionTitle")
         return label
 
+    def _chart_panel(self, title: str, description: str) -> Panel:
+        panel = Panel()
+        panel.body.setContentsMargins(20, 14, 20, 16)
+        panel.body.setSpacing(8)
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        title_label = QLabel(title)
+        title_label.setObjectName("panelTitle")
+        desc_label = QLabel(description)
+        desc_label.setObjectName("panelDescription")
+        header.addWidget(title_label)
+        header.addStretch(1)
+        header.addWidget(desc_label)
+        panel.body.addLayout(header)
+        return panel
+
     def _build_overview_page(self) -> QWidget:
         page, layout = self._page(
-            "概览", "查看本地网关、授权、密钥、模型目录和各平台额度状态。"
+            "概览", "顶部展示各平台额度余额，下方为实时 Token 速度与 24 小时热力图。"
         )
-        cards = QGridLayout()
-        cards.setHorizontalSpacing(14)
-        cards.setVerticalSpacing(14)
-        self.card_gateway = StatusCard("本地网关")
-        self.card_copilot = StatusCard("GitHub Copilot 授权")
-        self.card_key = StatusCard("DeepSeek API Key")
-        self.card_token_plan_key = StatusCard("Token Plan API Key")
-        self.card_catalog = StatusCard("模型目录")
-        cards.addWidget(self.card_gateway, 0, 0)
-        cards.addWidget(self.card_copilot, 0, 1)
-        cards.addWidget(self.card_key, 1, 0)
-        cards.addWidget(self.card_token_plan_key, 1, 1)
-        cards.addWidget(self.card_catalog, 2, 0, 1, 2)
-        layout.addLayout(cards)
+        layout.setSpacing(14)
+
         layout.addWidget(self._section_title("额度与余额"))
         usage_row = QHBoxLayout()
-        usage_row.setSpacing(14)
-        self.card_deepseek = StatusCard("DeepSeek 余额")
-        self.card_token_plan_quota = StatusCard("Token Plan 余量")
-        self.card_copilot_quota = StatusCard("GitHub Copilot 余量")
+        usage_row.setSpacing(16)
+        self.card_deepseek = UsageCard("DeepSeek 余额")
+        self.card_token_plan_quota = UsageCard("Token Plan 余量")
+        self.card_copilot_quota = UsageCard("GitHub Copilot 余量")
         for card in (
             self.card_deepseek,
             self.card_token_plan_quota,
@@ -1189,6 +1485,52 @@ class MainWindow(QMainWindow):
         ):
             usage_row.addWidget(card, 1)
         layout.addLayout(usage_row)
+
+        speed_panel = self._chart_panel("Token 速度曲线", "实时采样（tok/s），每秒更新一次")
+        self.speed_chart = SpeedChart()
+        speed_panel.body.addWidget(self.speed_chart, 1)
+        layout.addWidget(speed_panel, 3)
+
+        heatmap_panel = self._chart_panel(
+            "Token 热力图", "24 小时，每 10 秒一个采样点，按平均速度着色"
+        )
+        self.token_heatmap = TokenHeatmap()
+        heatmap_panel.body.addWidget(self.token_heatmap, 1)
+        layout.addWidget(heatmap_panel, 2)
+
+        layout.addWidget(self._section_title("运行状态"))
+        cards = QGridLayout()
+        cards.setHorizontalSpacing(16)
+        cards.setVerticalSpacing(16)
+        self.card_gateway = StatusCard("本地网关")
+        self.card_copilot = StatusCard("GitHub Copilot 授权")
+        self.card_catalog = StatusCard("模型目录")
+        self.card_key = StatusCard("DeepSeek API Key")
+        self.card_token_plan_key = StatusCard("Token Plan API Key")
+        self.card_default_model = StatusCard("当前默认模型")
+        for column in range(3):
+            cards.setColumnStretch(column, 1)
+        cards.addWidget(self.card_gateway, 0, 0)
+        cards.addWidget(self.card_copilot, 0, 1)
+        cards.addWidget(self.card_catalog, 0, 2)
+        cards.addWidget(self.card_key, 1, 0)
+        cards.addWidget(self.card_token_plan_key, 1, 1)
+        cards.addWidget(self.card_default_model, 1, 2)
+        layout.addLayout(cards)
+
+        quick_panel = Panel()
+        quick_row = QHBoxLayout()
+        quick_row.setSpacing(10)
+        self.overview_restart_btn = QPushButton("重启网关")
+        self.overview_sync_btn = QPushButton("同步模型")
+        for button in (self.overview_restart_btn, self.overview_sync_btn):
+            quick_row.addWidget(button)
+        quick_hint = QLabel("常用操作集中在此，详细控制可在“服务”“模型”页完成。")
+        quick_hint.setObjectName("hint")
+        quick_hint.setWordWrap(True)
+        quick_row.addWidget(quick_hint, 1)
+        quick_panel.body.addLayout(quick_row)
+        layout.addWidget(quick_panel)
         layout.addStretch(1)
         return page
 
@@ -1196,24 +1538,30 @@ class MainWindow(QMainWindow):
         page, layout = self._page(
             "模型管理", "搜索并选择 Codex 默认模型，或刷新各平台的可用模型列表。", scroll=False
         )
-        filter_row = QHBoxLayout()
-        filter_row.setSpacing(10)
+        self.sync_btn = QPushButton("同步模型")
+        self._page_header_actions["模型管理"].addWidget(self.sync_btn)
+
+        filter_bar = QFrame()
+        filter_bar.setObjectName("filterBar")
+        filter_layout = QHBoxLayout(filter_bar)
+        filter_layout.setContentsMargins(14, 12, 14, 12)
+        filter_layout.setSpacing(10)
         self.model_search_input = QLineEdit()
         self.model_search_input.setPlaceholderText("搜索模型名称、ID 或系列…")
         self.model_search_input.setClearButtonEnabled(True)
-        filter_row.addWidget(self.model_search_input, 1)
+        filter_layout.addWidget(self.model_search_input, 1)
         self.model_provider_filter = QComboBox()
         self.model_provider_filter.setMinimumWidth(170)
-        filter_row.addWidget(self.model_provider_filter)
+        filter_layout.addWidget(self.model_provider_filter)
         self.model_family_filter = QComboBox()
         self.model_family_filter.setMinimumWidth(150)
-        filter_row.addWidget(self.model_family_filter)
-        self.sync_btn = QPushButton("同步模型")
-        filter_row.addWidget(self.sync_btn)
-        layout.addLayout(filter_row)
+        filter_layout.addWidget(self.model_family_filter)
+        layout.addWidget(filter_bar)
+
         self.model_count_label = QLabel("")
         self.model_count_label.setObjectName("hint")
         layout.addWidget(self.model_count_label)
+
         self.model_list = QListWidget()
         self.model_list.setObjectName("modelList")
         self.model_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
@@ -1228,13 +1576,14 @@ class MainWindow(QMainWindow):
         )
         self.model_empty_label.hide()
         layout.addWidget(self.model_empty_label)
+
         selection_bar = QFrame()
         selection_bar.setObjectName("selectionBar")
         selection_layout = QHBoxLayout(selection_bar)
-        selection_layout.setContentsMargins(16, 12, 16, 12)
-        selection_layout.setSpacing(12)
+        selection_layout.setContentsMargins(18, 14, 18, 14)
+        selection_layout.setSpacing(14)
         selection_text = QVBoxLayout()
-        selection_text.setSpacing(2)
+        selection_text.setSpacing(3)
         self.selected_model_name = QLabel("尚未选择模型")
         self.selected_model_name.setObjectName("selectedModelName")
         self.selected_model_meta = QLabel("从上方列表中选择一个模型")
@@ -1255,24 +1604,31 @@ class MainWindow(QMainWindow):
         page, layout = self._page(
             "凭据", "管理 GitHub Copilot 授权、各平台 API Key 以及用于多台电脑迁移的本地 Key 文件。"
         )
-        copilot_box = QGroupBox("GitHub Copilot 授权")
-        copilot_layout = QHBoxLayout(copilot_box)
-        copilot_layout.setSpacing(12)
+
+        top_grid = QGridLayout()
+        top_grid.setHorizontalSpacing(16)
+        top_grid.setVerticalSpacing(16)
+        top_grid.setColumnStretch(0, 1)
+        top_grid.setColumnStretch(1, 1)
+
+        copilot_panel = Panel("GitHub Copilot 授权")
+        copilot_row = QHBoxLayout()
+        copilot_row.setSpacing(12)
         copilot_hint = QLabel(
             "Copilot 授权保存在本机 ~/.config/copilot-chatgpt/github-token/，"
             "不会写入本地 Key 配置文件，需要在每台电脑单独登录。"
         )
         copilot_hint.setObjectName("hint")
         copilot_hint.setWordWrap(True)
-        copilot_layout.addWidget(copilot_hint, 1)
+        copilot_row.addWidget(copilot_hint, 1)
         self.login_btn = QPushButton("登录 / 重新授权")
         self.login_btn.setObjectName("primary")
-        copilot_layout.addWidget(self.login_btn)
-        layout.addWidget(copilot_box)
+        copilot_row.addWidget(self.login_btn, 0, Qt.AlignmentFlag.AlignTop)
+        copilot_panel.body.addLayout(copilot_row)
+        copilot_panel.body.addStretch(1)
+        top_grid.addWidget(copilot_panel, 0, 0)
 
-        key_box = QGroupBox("DeepSeek API Key")
-        key_layout = QVBoxLayout(key_box)
-        key_layout.setSpacing(10)
+        key_panel = Panel("DeepSeek API Key")
         key_row = QHBoxLayout()
         key_row.setSpacing(10)
         self.key_input = QLineEdit()
@@ -1282,18 +1638,18 @@ class MainWindow(QMainWindow):
         self.save_key_btn = QPushButton("保存并重启网关")
         self.save_key_btn.setObjectName("primary")
         key_row.addWidget(self.save_key_btn)
-        key_layout.addLayout(key_row)
+        key_panel.body.addLayout(key_row)
         key_hint = QLabel(
             "Key 仅保存在仅当前用户可读的 ~/.config/copilot-chatgpt/deepseek.env 中；保存后会自动重启网关。"
         )
         key_hint.setObjectName("hint")
         key_hint.setWordWrap(True)
-        key_layout.addWidget(key_hint)
-        layout.addWidget(key_box)
+        key_panel.body.addWidget(key_hint)
+        key_panel.body.addStretch(1)
+        top_grid.addWidget(key_panel, 0, 1)
+        layout.addLayout(top_grid)
 
-        token_plan_box = QGroupBox("阿里云百炼 Token Plan（个人版）")
-        token_plan_layout = QVBoxLayout(token_plan_box)
-        token_plan_layout.setSpacing(10)
+        token_plan_panel = Panel("阿里云百炼 Token Plan（个人版）")
         token_plan_row = QHBoxLayout()
         token_plan_row.setSpacing(10)
         self.token_plan_key_input = QLineEdit()
@@ -1303,7 +1659,7 @@ class MainWindow(QMainWindow):
         self.save_token_plan_key_btn = QPushButton("保存 API Key")
         self.save_token_plan_key_btn.setObjectName("primary")
         token_plan_row.addWidget(self.save_token_plan_key_btn)
-        token_plan_layout.addLayout(token_plan_row)
+        token_plan_panel.body.addLayout(token_plan_row)
         access_key_row = QHBoxLayout()
         access_key_row.setSpacing(10)
         self.aliyun_access_key_id_input = QLineEdit()
@@ -1315,7 +1671,7 @@ class MainWindow(QMainWindow):
         access_key_row.addWidget(self.aliyun_access_key_secret_input, 1)
         self.save_aliyun_key_btn = QPushButton("保存 AccessKey")
         access_key_row.addWidget(self.save_aliyun_key_btn)
-        token_plan_layout.addLayout(access_key_row)
+        token_plan_panel.body.addLayout(access_key_row)
         token_plan_hint = QLabel(
             "API Key 和 AccessKey 仅保存在仅当前用户可读的 ~/.config/copilot-chatgpt/token-plan.env 中。"
             "Token Plan 余量查询使用阿里云 AccessKey 生成临时控制台令牌；官方个人版额度接口要求控制台凭据。"
@@ -1323,12 +1679,10 @@ class MainWindow(QMainWindow):
         )
         token_plan_hint.setObjectName("hint")
         token_plan_hint.setWordWrap(True)
-        token_plan_layout.addWidget(token_plan_hint)
-        layout.addWidget(token_plan_box)
+        token_plan_panel.body.addWidget(token_plan_hint)
+        layout.addWidget(token_plan_panel)
 
-        portable_box = QGroupBox("本地 Key 配置文件")
-        portable_layout = QVBoxLayout(portable_box)
-        portable_layout.setSpacing(10)
+        portable_panel = Panel("本地 Key 配置文件")
         portable_row = QHBoxLayout()
         portable_row.setSpacing(10)
         self.portable_path_input = QLineEdit(str(DEFAULT_KEYS_FILE))
@@ -1336,7 +1690,7 @@ class MainWindow(QMainWindow):
         portable_row.addWidget(self.portable_path_input, 1)
         self.browse_portable_btn = QPushButton("选择文件…")
         portable_row.addWidget(self.browse_portable_btn)
-        portable_layout.addLayout(portable_row)
+        portable_panel.body.addLayout(portable_row)
         portable_action_row = QHBoxLayout()
         portable_action_row.setSpacing(10)
         self.import_portable_btn = QPushButton("导入到 Bridge")
@@ -1345,7 +1699,7 @@ class MainWindow(QMainWindow):
         self.export_portable_btn = QPushButton("导出当前 Key")
         portable_action_row.addWidget(self.export_portable_btn)
         portable_action_row.addStretch(1)
-        portable_layout.addLayout(portable_action_row)
+        portable_panel.body.addLayout(portable_action_row)
         portable_hint = QLabel(
             "用于在多台电脑之间迁移凭据：文件中保存 DeepSeek API Key、Token Plan API Key "
             "和阿里云 AccessKey（KEY=VALUE 或 JSON）。项目目录的 local-keys.env 已在 .gitignore 中忽略；"
@@ -1353,88 +1707,98 @@ class MainWindow(QMainWindow):
         )
         portable_hint.setObjectName("hint")
         portable_hint.setWordWrap(True)
-        portable_layout.addWidget(portable_hint)
-        layout.addWidget(portable_box)
-        layout.addStretch(1)
-        return page
-
-    def _build_monitor_page(self) -> QWidget:
-        page, layout = self._page("监控", "实时查看 Token 输出速度与 24 小时热力图。")
-        action_row = QHBoxLayout()
-        action_row.addStretch(1)
-        self.open_usage_btn = QPushButton("打开用量面板")
-        action_row.addWidget(self.open_usage_btn)
-        layout.addLayout(action_row)
-        speed_box = QGroupBox("Token 速度曲线（tok/s，实时采样）")
-        speed_layout = QVBoxLayout(speed_box)
-        speed_layout.setContentsMargins(12, 12, 12, 12)
-        self.speed_chart = SpeedChart()
-        speed_layout.addWidget(self.speed_chart)
-        layout.addWidget(speed_box)
-        heatmap_box = QGroupBox("Token 热力图（24 小时，每 10 秒平均速度）")
-        heatmap_layout = QVBoxLayout(heatmap_box)
-        heatmap_layout.setContentsMargins(12, 12, 12, 12)
-        self.token_heatmap = TokenHeatmap()
-        heatmap_layout.addWidget(self.token_heatmap)
-        layout.addWidget(heatmap_box)
+        portable_panel.body.addWidget(portable_hint)
+        layout.addWidget(portable_panel)
         layout.addStretch(1)
         return page
 
     def _build_service_page(self) -> QWidget:
         page, layout = self._page("服务", "控制本地网关服务，或一键修复 Bridge 与 Codex 配置。")
-        service_box = QGroupBox("本地网关服务")
-        service_layout = QGridLayout(service_box)
-        service_layout.setHorizontalSpacing(10)
-        service_layout.setVerticalSpacing(10)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(16)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+
+        service_panel = Panel("本地网关服务", "网关仅监听 127.0.0.1:41437。")
+        button_row = QHBoxLayout()
+        button_row.setSpacing(10)
         self.start_btn = QPushButton("启动网关")
         self.start_btn.setObjectName("primary")
         self.stop_btn = QPushButton("停止网关")
         self.restart_btn = QPushButton("重启网关")
-        service_layout.addWidget(self.start_btn, 0, 0)
-        service_layout.addWidget(self.stop_btn, 0, 1)
-        service_layout.addWidget(self.restart_btn, 0, 2)
-        for col in range(3):
-            service_layout.setColumnStretch(col, 1)
+        button_row.addWidget(self.start_btn)
+        button_row.addWidget(self.stop_btn)
+        button_row.addWidget(self.restart_btn)
+        service_panel.body.addLayout(button_row)
         service_hint = QLabel(
-            "网关仅监听 127.0.0.1:41437。修改 API Key 或系统代理后，可通过“重启网关”刷新配置。"
+            "修改 API Key 或系统代理后，可通过“重启网关”刷新配置。"
         )
         service_hint.setObjectName("hint")
         service_hint.setWordWrap(True)
-        service_layout.addWidget(service_hint, 1, 0, 1, 3)
-        layout.addWidget(service_box)
+        service_panel.body.addWidget(service_hint)
+        service_panel.body.addStretch(1)
+        grid.addWidget(service_panel, 0, 0)
 
-        setup_box = QGroupBox("一键配置")
-        setup_layout = QVBoxLayout(setup_box)
-        setup_layout.setSpacing(10)
-        setup_hint = QLabel(
-            "自动创建或修复 ~/.codex/config.toml、模型目录和后台服务。"
-            "执行前请先完全退出 ChatGPT/Codex 客户端（macOS 按 ⌘Q）。"
-        )
+        setup_panel = Panel("一键配置", "自动创建或修复 ~/.codex/config.toml、模型目录和后台服务。")
+        setup_hint = QLabel("执行前请先完全退出 ChatGPT/Codex 客户端（macOS 按 ⌘Q）。")
         setup_hint.setObjectName("hint")
         setup_hint.setWordWrap(True)
-        setup_layout.addWidget(setup_hint)
+        setup_panel.body.addWidget(setup_hint)
         setup_button_row = QHBoxLayout()
         self.setup_btn = QPushButton("一键配置 Bridge 与 Codex")
         self.setup_btn.setObjectName("primary")
         setup_button_row.addWidget(self.setup_btn)
         setup_button_row.addStretch(1)
-        setup_layout.addLayout(setup_button_row)
-        layout.addWidget(setup_box)
+        setup_panel.body.addLayout(setup_button_row)
+        setup_panel.body.addStretch(1)
+        grid.addWidget(setup_panel, 0, 1)
+
+        layout.addLayout(grid)
+
+        paths_panel = Panel("路径与入口", "快速打开配置、日志与 Codex 目录。")
+        paths_grid = QGridLayout()
+        paths_grid.setHorizontalSpacing(12)
+        paths_grid.setVerticalSpacing(12)
+        entries = (
+            ("配置目录", str(bridge.CONFIG), lambda: self.open_path(bridge.CONFIG)),
+            ("日志目录", str(bridge.LOG_DIR), self.open_logs),
+            ("Codex 目录", str(bridge.CODEX), lambda: self.open_path(bridge.CODEX)),
+        )
+        for column, (title, path, callback) in enumerate(entries):
+            tile = QFrame()
+            tile.setObjectName("pathTile")
+            tile_layout = QVBoxLayout(tile)
+            tile_layout.setContentsMargins(14, 12, 14, 12)
+            tile_layout.setSpacing(3)
+            title_label = QLabel(title)
+            title_label.setObjectName("pathTitle")
+            path_label = QLabel(path)
+            path_label.setObjectName("pathValue")
+            path_label.setWordWrap(True)
+            tile_layout.addWidget(title_label)
+            tile_layout.addWidget(path_label)
+            tile_layout.addStretch(1)
+            open_btn = QPushButton("打开")
+            open_btn.setObjectName("small")
+            open_btn.clicked.connect(callback)
+            tile_layout.addWidget(open_btn, 0, Qt.AlignmentFlag.AlignLeft)
+            paths_grid.addWidget(tile, 0, column)
+            paths_grid.setColumnStretch(column, 1)
+        paths_panel.body.addLayout(paths_grid)
+        layout.addWidget(paths_panel)
+
         layout.addStretch(1)
         return page
 
     def _build_logs_page(self) -> QWidget:
         page, layout = self._page("日志", "查看最近操作记录，并快速打开配置和日志目录。", scroll=False)
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(8)
-        toolbar.addStretch(1)
         self.open_config_btn = QPushButton("打开配置目录")
         self.open_logs_btn = QPushButton("打开日志目录")
         self.open_codex_btn = QPushButton("打开 Codex 目录")
         for button in (self.open_config_btn, self.open_logs_btn, self.open_codex_btn):
             button.setObjectName("small")
-            toolbar.addWidget(button)
-        layout.addLayout(toolbar)
+            self._page_header_actions["日志"].addWidget(button)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setPlaceholderText("操作记录会显示在这里。")
@@ -1455,7 +1819,8 @@ class MainWindow(QMainWindow):
         self.import_portable_btn.clicked.connect(self.import_portable_config)
         self.export_portable_btn.clicked.connect(self.export_portable_config)
         self.set_default_btn.clicked.connect(self.set_default_model)
-        self.open_usage_btn.clicked.connect(self.open_usage_dashboard)
+        self.overview_restart_btn.clicked.connect(self.restart_gateway)
+        self.overview_sync_btn.clicked.connect(lambda: self.sync_models())
         self.open_config_btn.clicked.connect(lambda: self.open_path(bridge.CONFIG))
         self.open_logs_btn.clicked.connect(self.open_logs)
         self.open_codex_btn.clicked.connect(lambda: self.open_path(bridge.CODEX))
@@ -1470,63 +1835,138 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(index)
         for i, button in enumerate(self.nav_buttons):
             button.setChecked(i == index)
+        if index == 1 and self._selected_model in self._model_rows:
+            item, _ = self._model_rows[self._selected_model]
+            QTimer.singleShot(0, lambda: self._scroll_model_into_view(item))
 
     def _apply_style(self) -> None:
+        chevron = CHEVRON_DOWN.as_posix()
         self.setStyleSheet(
-            """
-            QMainWindow, QWidget { background: #f4f6fb; color: #1e293b; font-size: 13px; }
-            QWidget#centralRoot, QWidget#contentRoot, QWidget#page, QScrollArea#pageScroll, QStackedWidget#pageStack { background: #f4f6fb; }
-            QScrollArea#pageScroll { border: none; }
-            QLabel { background: transparent; }
-            QFrame#sidebar { background: #0f172a; border: none; }
-            QLabel#sidebarBrand { color: #ffffff; font-size: 20px; font-weight: 700; }
-            QLabel#sidebarTag { color: #94a3b8; font-size: 11px; }
-            QLabel#sidebarStatus { color: #cbd5e1; background: #1e293b; border-radius: 8px; padding: 10px 12px; font-size: 11px; }
-            QPushButton#navButton { background: transparent; border: none; border-radius: 8px; color: #cbd5e1; text-align: left; padding: 10px 14px; font-weight: 500; }
-            QPushButton#navButton:hover { background: #1e293b; color: #ffffff; }
-            QPushButton#navButton:checked { background: #2563eb; color: #ffffff; font-weight: 600; }
-            QLabel#pageTitle { font-size: 22px; font-weight: 700; color: #0f172a; }
-            QLabel#pageSubtitle { color: #64748b; font-size: 12px; }
-            QLabel#sectionTitle { font-size: 14px; font-weight: 700; color: #0f172a; }
-            QLabel#hint { color: #64748b; font-size: 12px; }
-            QLabel#emptyHint { color: #94a3b8; font-size: 14px; padding: 24px; }
-            QFrame#card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; }
-            QFrame#card[state="ok"] { border-left: 4px solid #16a34a; }
-            QFrame#card[state="warn"] { border-left: 4px solid #d97706; }
-            QFrame#card[state="bad"] { border-left: 4px solid #dc2626; }
-            QFrame#card[state="idle"] { border-left: 4px solid #94a3b8; }
-            QLabel#cardTitle { color: #64748b; font-size: 12px; font-weight: 600; }
-            QLabel#cardValue { font-size: 19px; font-weight: 700; color: #64748b; }
-            QLabel#cardDetail { color: #64748b; font-size: 12px; }
-            QGroupBox { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; margin-top: 10px; padding: 16px 14px 14px 14px; font-weight: 600; }
-            QGroupBox::title { subcontrol-origin: margin; left: 14px; padding: 0 6px; color: #334155; background: #ffffff; }
-            QPushButton { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 14px; color: #1e293b; }
-            QPushButton:hover { background: #f1f5f9; }
-            QPushButton:pressed { background: #e2e8f0; }
-            QPushButton:disabled { color: #94a3b8; background: #f8fafc; border-color: #e2e8f0; }
-            QPushButton#primary { background: #2563eb; border-color: #2563eb; color: #ffffff; font-weight: 600; }
-            QPushButton#primary:hover { background: #1d4ed8; }
-            QPushButton#primary:disabled { background: #93c5fd; border-color: #93c5fd; color: #ffffff; }
-            QPushButton#small { padding: 6px 11px; font-size: 12px; }
-            QLineEdit, QComboBox { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; selection-background-color: #bfdbfe; }
-            QLineEdit:focus, QComboBox:focus { border-color: #2563eb; }
-            QListWidget#modelList { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 6px; outline: none; }
-            QListWidget#modelList::item { border: none; padding: 0; margin: 2px 0; background: transparent; }
-            QListWidget#modelList::item:selected { background: transparent; }
-            QFrame#modelRow { background: #ffffff; border: 1px solid transparent; border-radius: 10px; }
-            QFrame#modelRow:hover { background: #f8fafc; }
-            QFrame#modelRow[selected="true"] { background: #eff6ff; border: 1px solid #93c5fd; }
-            QLabel#modelName { font-size: 13px; font-weight: 600; color: #0f172a; }
-            QLabel#modelMeta { font-size: 11px; color: #64748b; }
-            QLabel#modelBadge { background: #dbeafe; color: #1d4ed8; border-radius: 8px; padding: 3px 9px; font-size: 11px; font-weight: 700; }
-            QFrame#selectionBar { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; }
-            QLabel#selectedModelName { font-size: 15px; font-weight: 700; color: #0f172a; }
-            QLabel#selectedModelMeta { font-size: 12px; color: #64748b; }
-            QPlainTextEdit { background: #0f172a; color: #e2e8f0; border: 1px solid #1e293b; border-radius: 10px; padding: 10px; font-family: Menlo, monospace; font-size: 12px; }
-            QLabel#banner { background: #eff6ff; border: 1px solid #93c5fd; border-radius: 10px; padding: 10px 12px; color: #1e3a8a; }
-            QStatusBar { background: #f4f6fb; color: #475569; }
+            f"""
+            QMainWindow, QWidget {{ background: #f5f7fb; color: #1e293b; font-size: 13px; }}
+            QWidget#centralRoot, QWidget#contentRoot, QWidget#page,
+            QScrollArea#pageScroll, QStackedWidget#pageStack {{ background: #f5f7fb; }}
+            QScrollArea#pageScroll {{ border: none; }}
+            QLabel {{ background: transparent; }}
+            QToolTip {{ background: #0f172a; color: #f8fafc; border: none; padding: 6px 8px; }}
+
+            QFrame#sidebar {{ background: #111c2e; border: none; }}
+            QLabel#sidebarBrand {{ color: #ffffff; font-size: 17px; font-weight: 700; }}
+            QLabel#sidebarTag {{ color: #8fa2bd; font-size: 11px; }}
+            QFrame#sidebarDivider {{ background: #24324a; border: none; }}
+            QFrame#sidebarStatusBox {{ background: #1a273c; border: 1px solid #24344e; border-radius: 10px; }}
+            QLabel#sidebarStatusTitle {{ color: #e2e8f0; font-size: 12px; font-weight: 600; }}
+            QLabel#sidebarStatusDetail {{ color: #8fa2bd; font-size: 11px; }}
+
+            QPushButton#navButton {{ background: transparent; border: none; border-radius: 8px; color: #b6c4d9; text-align: left; padding: 10px 12px; font-size: 13px; font-weight: 500; }}
+            QPushButton#navButton:hover {{ background: #1b2940; color: #ffffff; }}
+            QPushButton#navButton:checked {{ background: #2563eb; color: #ffffff; font-weight: 600; }}
+
+            QLabel#pageTitle {{ font-size: 24px; font-weight: 700; color: #0f172a; }}
+            QLabel#pageSubtitle {{ color: #6b7c93; font-size: 13px; }}
+            QLabel#sectionTitle {{ font-size: 13px; font-weight: 700; color: #475569; padding: 2px 0; }}
+            QLabel#hint {{ color: #7a8aa0; font-size: 12px; }}
+            QLabel#emptyHint {{ color: #94a3b8; font-size: 14px; }}
+
+            QFrame#card, QFrame#panel {{ background: #ffffff; border: 1px solid #e5eaf2; border-radius: 14px; }}
+            QFrame#card:hover {{ border-color: #cfd9e8; }}
+            QLabel#panelTitle {{ font-size: 15px; font-weight: 700; color: #0f172a; }}
+            QLabel#panelDescription {{ color: #7a8aa0; font-size: 12px; }}
+
+            QLabel#cardTitle {{ color: #6b7c93; font-size: 12px; font-weight: 600; }}
+            QLabel#cardValue {{ font-size: 21px; font-weight: 700; color: #0f172a; }}
+            QLabel#cardValue[compact="true"] {{ font-size: 17px; }}
+            QLabel#cardValue[compact="more"] {{ font-size: 14px; }}
+            QLabel#cardValue[state="warn"] {{ color: #b45309; }}
+            QLabel#cardValue[state="bad"] {{ color: #dc2626; }}
+            QLabel#cardValue[state="idle"] {{ color: #64748b; }}
+            QLabel#cardDetail {{ color: #7a8aa0; font-size: 12px; }}
+
+            QProgressBar#usageProgress {{ background: #eef2f8; border: none; border-radius: 3px; }}
+            QProgressBar#usageProgress::chunk {{ background: #16a34a; border-radius: 3px; }}
+            QProgressBar#usageProgress[state="warn"]::chunk {{ background: #d97706; }}
+            QProgressBar#usageProgress[state="bad"]::chunk {{ background: #dc2626; }}
+            QProgressBar#usageProgress[state="idle"]::chunk {{ background: #94a3b8; }}
+
+            QPushButton {{ background: #ffffff; border: 1px solid #d5dceb; border-radius: 8px; padding: 8px 14px; color: #24314a; font-weight: 500; }}
+            QPushButton:hover {{ background: #f4f7fc; border-color: #c3cee0; }}
+            QPushButton:pressed {{ background: #e9eff8; }}
+            QPushButton:disabled {{ color: #a3b0c4; background: #f7f9fc; border-color: #e6ebf3; }}
+            QPushButton#primary {{ background: #2563eb; border-color: #2563eb; color: #ffffff; font-weight: 600; }}
+            QPushButton#primary:hover {{ background: #1d4ed8; border-color: #1d4ed8; }}
+            QPushButton#primary:disabled {{ background: #93c5fd; border-color: #93c5fd; color: #ffffff; }}
+            QPushButton#small {{ padding: 6px 11px; font-size: 12px; }}
+
+            QLineEdit, QComboBox {{ background: #ffffff; border: 1px solid #d5dceb; border-radius: 8px; padding: 8px 12px; color: #1e293b; selection-background-color: #bfdbfe; selection-color: #1e3a8a; }}
+            QLineEdit:hover, QComboBox:hover {{ border-color: #c3cee0; }}
+            QLineEdit:focus, QComboBox:focus {{ border-color: #2563eb; }}
+            QComboBox {{ padding-right: 30px; }}
+            QComboBox::drop-down {{ border: none; width: 28px; subcontrol-origin: padding; subcontrol-position: center right; }}
+            QComboBox::down-arrow {{ image: url("{chevron}"); width: 14px; height: 14px; }}
+            QComboBox QAbstractItemView {{ background: #ffffff; border: 1px solid #d5dceb; padding: 4px; selection-background-color: #eff6ff; selection-color: #1d4ed8; outline: none; }}
+
+            QFrame#filterBar {{ background: #ffffff; border: 1px solid #e5eaf2; border-radius: 12px; }}
+            QListWidget#modelList {{ background: #ffffff; border: 1px solid #e5eaf2; border-radius: 14px; padding: 8px; outline: none; }}
+            QListWidget#modelList::item {{ border: none; padding: 0; margin: 3px 0; background: transparent; }}
+            QListWidget#modelList::item:selected {{ background: transparent; }}
+            QFrame#modelRow {{ background: #ffffff; border: 1px solid transparent; border-radius: 10px; }}
+            QFrame#modelRow:hover {{ background: #f7f9fd; }}
+            QFrame#modelRow[selected="true"] {{ background: #eff6ff; border: 1px solid #93c5fd; }}
+            QLabel#modelName {{ font-size: 13px; font-weight: 600; color: #0f172a; }}
+            QLabel#modelMeta {{ font-size: 11px; color: #8795ab; }}
+            QLabel#providerBadge {{ border-radius: 7px; padding: 3px 9px; font-size: 11px; font-weight: 600; background: #eef2f8; color: #475569; }}
+            QLabel#providerBadge[tone="blue"] {{ background: #e0edff; color: #1d4ed8; }}
+            QLabel#providerBadge[tone="violet"] {{ background: #ede9fe; color: #6d28d9; }}
+            QLabel#providerBadge[tone="slate"] {{ background: #eef2f8; color: #475569; }}
+            QLabel#familyBadge {{ border-radius: 7px; padding: 3px 9px; font-size: 11px; color: #64748b; background: #f1f5f9; }}
+            QLabel#modelBadge {{ background: #dbeafe; color: #1d4ed8; border-radius: 7px; padding: 3px 9px; font-size: 11px; font-weight: 700; }}
+
+            QFrame#selectionBar {{ background: #ffffff; border: 1px solid #e5eaf2; border-radius: 14px; }}
+            QLabel#selectedModelName {{ font-size: 15px; font-weight: 700; color: #0f172a; }}
+            QLabel#selectedModelMeta {{ font-size: 12px; color: #7a8aa0; }}
+
+            QFrame#pathTile {{ background: #f8fafd; border: 1px solid #e8edf6; border-radius: 10px; }}
+            QLabel#pathTitle {{ font-size: 12px; font-weight: 600; color: #334155; }}
+            QLabel#pathValue {{ font-size: 11px; color: #8795ab; font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace; }}
+
+            QPlainTextEdit {{ background: #0f172a; color: #dbe4f0; border: 1px solid #1e293b; border-radius: 14px; padding: 14px; font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: 12px; selection-background-color: #334155; }}
+            QLabel#banner {{ background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 12px 14px; color: #1e3a8a; }}
+
+            QFrame#footer {{ background: #f5f7fb; border-top: 1px solid #e5eaf2; }}
+            QLabel#footerStatus {{ color: #5b6b82; font-size: 12px; }}
+            QLabel#footerStatus[toast="true"] {{ color: #1d4ed8; font-weight: 600; }}
+            QLabel#footerMeta {{ color: #94a3b8; font-size: 11px; }}
+
+            QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+            QScrollBar::handle:vertical {{ background: #cdd7e5; border-radius: 4px; min-height: 30px; }}
+            QScrollBar::handle:vertical:hover {{ background: #b3c1d6; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+            QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+            QScrollBar::handle:horizontal {{ background: #cdd7e5; border-radius: 4px; min-width: 30px; }}
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
             """
         )
+
+    def show_toast(self, message: str, timeout: int = 0) -> None:
+        self.footer_status.setText(message)
+        self.footer_status.setProperty("toast", "true")
+        self.footer_status.style().unpolish(self.footer_status)
+        self.footer_status.style().polish(self.footer_status)
+        if timeout > 0:
+            self._toast_timer.start(timeout)
+
+    def _clear_toast(self) -> None:
+        self.footer_status.setProperty("toast", "")
+        self.footer_status.style().unpolish(self.footer_status)
+        self.footer_status.style().polish(self.footer_status)
+        self.footer_status.setText(self._status_text or "就绪")
+
+    def _set_status_text(self, text: str) -> None:
+        self._status_text = text
+        if not self.busy and not self._toast_timer.isActive():
+            self.footer_status.setText(text)
 
     def append_log(self, message: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -1559,13 +1999,22 @@ class MainWindow(QMainWindow):
             if status.gateway_models:
                 detail += f" · {status.gateway_models} 个模型"
             self.card_gateway.set_state("运行中", detail, "ok")
-            self.sidebar_status.setText(f"网关运行中\n127.0.0.1:{bridge.PORT}")
+            self.sidebar_status_title.setText("● 网关运行中")
+            self.sidebar_status_title.setStyleSheet("color: #4ade80;")
+            self.sidebar_status_detail.setText(f"127.0.0.1:{bridge.PORT}")
+            self._set_status_text(f"网关运行中 · 127.0.0.1:{bridge.PORT}")
         elif not installed:
             self.card_gateway.set_state("未安装", "点击“一键配置 Bridge 与 Codex”", "warn")
-            self.sidebar_status.setText("网关未安装")
+            self.sidebar_status_title.setText("● 网关未安装")
+            self.sidebar_status_title.setStyleSheet("color: #fbbf24;")
+            self.sidebar_status_detail.setText("请先执行一键配置")
+            self._set_status_text("网关未安装 · 请先执行一键配置")
         else:
             self.card_gateway.set_state("已停止", f"127.0.0.1:{bridge.PORT} · 点击“启动网关”", "warn")
-            self.sidebar_status.setText("网关已停止")
+            self.sidebar_status_title.setText("● 网关已停止")
+            self.sidebar_status_title.setStyleSheet("color: #fbbf24;")
+            self.sidebar_status_detail.setText(f"127.0.0.1:{bridge.PORT}")
+            self._set_status_text("网关已停止")
 
         self.card_copilot.set_state(
             "已授权" if status.token_ok else "未授权",
@@ -1595,6 +2044,24 @@ class MainWindow(QMainWindow):
             self.card_catalog.set_state(f"{len(visible)} 个模型", detail, "ok")
         else:
             self.card_catalog.set_state("缺失", "点击“一键配置 Bridge 与 Codex”", "bad")
+
+        if status.default_model:
+            default_group = model_group(status.default_model)
+            default_family = model_family(default_group, status.default_model)
+            default_display = next(
+                (display for slug, display, _ in visible if slug == status.default_model),
+                status.default_model,
+            )
+            default_parts = [default_group]
+            if default_family:
+                default_parts.append(default_family)
+            self.card_default_model.set_state(
+                default_display, " · ".join(default_parts), "ok"
+            )
+        else:
+            self.card_default_model.set_state(
+                "未设置", "在“模型”页选择一个默认模型", "warn"
+            )
 
         if status.deepseek_key_ok:
             self.key_input.setPlaceholderText("已配置（留空保持不变）")
@@ -1672,10 +2139,26 @@ class MainWindow(QMainWindow):
         if target:
             item, _ = self._model_rows[target]
             self.model_list.setCurrentItem(item)
+            self._scroll_model_into_view(item)
             self._select_model(target)
         else:
             self._update_selected_model_panel()
             self.update_model_button()
+
+    def _scroll_model_into_view(self, item: QListWidgetItem) -> None:
+        if self.model_list.count() <= 0:
+            return
+        row = self.model_list.row(item)
+        row_height = self.model_list.sizeHintForRow(row)
+        if row_height <= 0:
+            row_height = item.sizeHint().height() + 6
+        viewport_height = self.model_list.viewport().height()
+        if viewport_height <= 0:
+            return
+        bar = self.model_list.verticalScrollBar()
+        bar.setSingleStep(row_height)
+        center = row * row_height - (viewport_height - row_height) // 2
+        bar.setValue(max(bar.minimum(), min(bar.maximum(), center)))
 
     def _refresh_model_filter_options(self) -> None:
         counts = {name: 0 for name in MODEL_GROUP_ORDER}
@@ -1800,6 +2283,8 @@ class MainWindow(QMainWindow):
         self.start_btn.setEnabled(idle and not active and installed)
         self.stop_btn.setEnabled(idle and active)
         self.restart_btn.setEnabled(idle and (active or installed))
+        self.overview_restart_btn.setEnabled(idle and (active or installed))
+        self.overview_sync_btn.setEnabled(not self.busy)
         self.sync_btn.setEnabled(not self.busy)
         self.login_btn.setEnabled(not self.busy)
         self.setup_btn.setEnabled(not self.busy)
@@ -1821,9 +2306,10 @@ class MainWindow(QMainWindow):
         self.busy = busy
         self._update_buttons()
         if busy:
-            self.statusBar().showMessage("操作进行中…")
+            self.show_toast("操作进行中…")
         else:
-            self.statusBar().showMessage("就绪")
+            self._toast_timer.stop()
+            self._clear_toast()
 
     def run_action(
         self, args: list[str], description: str, on_success=None, quiet: bool = False
@@ -1867,7 +2353,7 @@ class MainWindow(QMainWindow):
         self.set_busy(False)
         if rc == 0:
             self.append_log(f"✔ {description} 完成")
-            self.statusBar().showMessage(f"{description}完成", 4000)
+            self.show_toast(f"{description}完成", 4000)
             if self._action_warning:
                 if quiet:
                     self.append_log(
@@ -1894,7 +2380,7 @@ class MainWindow(QMainWindow):
             self.login_banner.hide()
             self._banner_wrap.hide()
             if quiet:
-                self.statusBar().showMessage(f"{description}失败，请查看运行日志", 6000)
+                self.show_toast(f"{description}失败，请查看运行日志", 6000)
             else:
                 QMessageBox.warning(
                     self,
@@ -1992,7 +2478,7 @@ class MainWindow(QMainWindow):
         key = self.key_input.text().strip()
         if not key:
             if read_deepseek_key():
-                self.statusBar().showMessage("DeepSeek API key 未更改", 3000)
+                self.show_toast("DeepSeek API key 未更改", 3000)
             else:
                 QMessageBox.warning(self, "缺少 API Key", "请输入 DeepSeek API key。")
             return
@@ -2017,7 +2503,7 @@ class MainWindow(QMainWindow):
         key = self.token_plan_key_input.text().strip()
         if not key:
             if read_token_plan_key():
-                self.statusBar().showMessage("Token Plan API key 未更改", 3000)
+                self.show_toast("Token Plan API key 未更改", 3000)
             else:
                 QMessageBox.warning(self, "缺少 API Key", "请输入 Token Plan 个人版 API key。")
             return
@@ -2043,7 +2529,7 @@ class MainWindow(QMainWindow):
         access_key_secret = self.aliyun_access_key_secret_input.text().strip()
         if not access_key_id and not access_key_secret:
             if all(read_aliyun_credentials()):
-                self.statusBar().showMessage("阿里云 AccessKey 未更改", 3000)
+                self.show_toast("阿里云 AccessKey 未更改", 3000)
             else:
                 QMessageBox.warning(self, "缺少 AccessKey", "请输入阿里云 AccessKey ID 和 AccessKey Secret。")
             return
@@ -2063,7 +2549,7 @@ class MainWindow(QMainWindow):
         self.aliyun_access_key_secret_input.clear()
         self.append_log("阿里云 AccessKey 已保存，用于查询 Token Plan 余量。")
         self.refresh_status()
-        self.statusBar().showMessage("阿里云 AccessKey 已保存", 3000)
+        self.show_toast("阿里云 AccessKey 已保存", 3000)
 
     def choose_portable_file(self) -> None:
         current = Path(self.portable_path_input.text().strip() or str(DEFAULT_KEYS_FILE)).expanduser()
@@ -2122,7 +2608,7 @@ class MainWindow(QMainWindow):
             return
         self.portable_path_input.setText(str(path))
         self.append_log(f"已导出当前 Key（{'、'.join(labels)}）到 {path}")
-        self.statusBar().showMessage("当前 Key 已导出", 4000)
+        self.show_toast("当前 Key 已导出", 4000)
 
     def set_default_model(self) -> None:
         slug = self._selected_model
@@ -2177,9 +2663,6 @@ class MainWindow(QMainWindow):
         else:
             self.open_path(bridge.CONFIG)
 
-    def open_usage_dashboard(self) -> None:
-        QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{bridge.USAGE_PORT}/dashboard"))
-
     def _apply_usage_cards(self, snapshot: dict | None) -> None:
         data = snapshot if isinstance(snapshot, dict) else {}
         deepseek = data.get("deepseek") or {}
@@ -2196,8 +2679,10 @@ class MainWindow(QMainWindow):
         if token_plan.get("ok"):
             if not token_plan.get("has_quota"):
                 state = "idle"
+                percent = None
             else:
                 remaining = usage._to_float(token_plan.get("remaining_percent"))
+                percent = remaining
                 if remaining <= 0:
                     state = "bad"
                 elif remaining < 15:
@@ -2206,10 +2691,11 @@ class MainWindow(QMainWindow):
                     state = "ok"
             if token_plan.get("stale"):
                 state = "warn"
-            self.card_token_plan_quota.set_state(
+            self.card_token_plan_quota.set_quota(
                 usage.token_plan_summary(token_plan),
                 usage.token_plan_detail(token_plan),
                 state,
+                percent,
             )
         else:
             error = str(token_plan.get("error") or "")
@@ -2223,16 +2709,22 @@ class MainWindow(QMainWindow):
         if copilot.get("ok"):
             premium = copilot.get("premium") or {}
             percent = usage._to_float(premium.get("percent_remaining"))
+            bar_percent: float | None = percent
             if premium.get("unlimited") or percent >= 15:
                 state = "ok"
             elif percent <= 0 or premium.get("has_quota") is False:
                 state = "bad"
             else:
                 state = "warn"
+            if premium.get("unlimited"):
+                bar_percent = None
             if copilot.get("stale"):
                 state = "warn"
-            self.card_copilot_quota.set_state(
-                usage.copilot_summary(copilot), usage.copilot_detail(copilot), state
+            self.card_copilot_quota.set_quota(
+                usage.copilot_summary(copilot),
+                usage.copilot_detail(copilot),
+                state,
+                bar_percent,
             )
         else:
             self.card_copilot_quota.set_state("不可用", usage.copilot_detail(copilot), "bad")

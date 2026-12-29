@@ -95,19 +95,21 @@ Linux 下可以生成应用菜单/启动器图标（安装到 `~/.local/share/ap
 conda run -n base python install_linux_desktop.py --bridge-python /path/to/venv/bin/python
 ```
 
+![Codex Bridge 概览页](assets/screenshot-overview.png)
+
 界面支持：
 
 - 查看网关状态、模型数量、GitHub Copilot 授权状态、DeepSeek API key 和 Token Plan API key 状态；
 - 查看 DeepSeek 余额、Token Plan 个人版余量和 GitHub Copilot 剩余额度；
-- 查看 Token 速度平滑曲线图：网关实时采样流式输出速度（每秒一个采样点），在界面中绘制滚动曲线，并标注最新、最高和平均速度（平均速度按非空闲采样点计算）；曲线下方显示 24 行 × 360 列的 24 小时 Token 热力图，每 10 秒一个点、按该 10 秒平均速度着色（0-500 tok/s 分档，速度越高颜色越红，超过 500 按最深红色），鼠标悬停可查看时间区间与平均速度；
+- 在“概览”页顶部查看 Token 速度平滑曲线图：网关实时采样流式输出速度（每秒一个采样点），在界面中绘制滚动曲线，并标注最新、最高和平均速度（平均速度按非空闲采样点计算）；曲线下方显示 24 行 × 360 列的 24 小时 Token 热力图，每 10 秒一个点、按该 10 秒平均速度着色（0-500 tok/s 分档，速度越高颜色越红，超过 500 按最深红色），鼠标悬停可查看时间区间与平均速度；
 - 一键启动、停止、重启本地网关；
 - 在界面中安全保存 DeepSeek API key、Token Plan 个人版 API key 和用于查询 Token Plan 余量的阿里云 AccessKey，保存 API key 后自动重启网关；
 - 通过本地 Key 配置文件导入/导出上述 Key，方便在不同电脑之间迁移；
-- 左侧 tab 在“概览”“模型”“凭据”“监控”“服务”“日志”之间切换；
+- 左侧 tab 在“概览”“模型”“凭据”“服务”“日志”之间切换；
 - 启动界面时自动同步各平台可用模型（客户端占用时会推迟），也可在“模型”页点击“同步模型”手动更新；
 - 在“模型”页搜索、按提供商和模型系列筛选并切换 Codex 默认模型（切换后需完全退出并重新打开 ChatGPT/Codex）；
 - 在“凭据”页登录或重新授权 GitHub Copilot；在“服务”页一键配置 Bridge 与 Codex（自动创建/修复 `~/.codex/config.toml`、模型目录和后台服务）；
-- 在“监控”页打开用量面板，在“日志”页打开配置目录、日志目录和 Codex 目录。
+- 在“日志”页打开配置目录、日志目录和 Codex 目录。
 
 同步模型和一键配置仍然需要先完全退出 ChatGPT/Codex 客户端；若检测到客户端正在运行，界面会提示更新已推迟。
 
@@ -221,7 +223,7 @@ ALIBABA_CLOUD_ACCESS_KEY_SECRET=你的AccessKeySecret
 
 - **Codex 插件**：插件提供 `copilot_usage` MCP 服务、`usage_status` 工具和 `copilot-usage` 技能。桌面端插件列表中会显示 **Copilot Usage**；可以在输入框通过插件选择/提及它，或直接对 Codex 说“显示用量”。工具调用会以 MCP App 形式打开交互式用量面板，包含 DeepSeek 余额、Token Plan 余量、Copilot 用量进度和最近几轮 Token 速度表格，并定时刷新；如果先显示为内联卡片，展开即可进入侧栏标签页。
 - **Codex CLI 状态栏**：写入 `[tui]` 的 `status_line_provider`，底部状态栏直接显示当前模型、DeepSeek 余额、Token Plan 余量、Copilot 剩余额度（超出时会标红）和 Token 速度（tok/s）。生成过程中显示网关实时采样速度，空闲时显示最近一轮平均速度。状态栏由插件的 `usage_mcp.py` stdio MCP 服务提供，Codex 每秒刷新一次，余额和额度缓存 60 秒。
-- **网页备用面板**：本地用量服务监听 `127.0.0.1:41438`，可直接打开 `http://127.0.0.1:41438/dashboard`，或在 Qt 面板点击“打开用量面板”。
+- **网页备用面板**：本地用量服务监听 `127.0.0.1:41438`，可直接在浏览器打开 `http://127.0.0.1:41438/dashboard`。
 
 Token 速度由网关侧的 `speed_monitor.py` 回调实时统计：`sync`/`setup` 会把该模块安装到 `~/.config/copilot-chatgpt/speed_monitor.py` 并登记到 LiteLLM `callbacks`。回调不依赖固定事件白名单，而是从所有流式事件中提取增量文本（Responses API 任意 `*.delta` 事件、done 完整快照的缺失补全、Chat Completions 的文本/推理/工具调用增量；排除二进制音频增量），用 tiktoken 估算已输出 Token 数，按最近 3 秒窗口计算实时 tok/s，每秒写入一份包含最近 240 个采样点的滚动序列 `~/.config/copilot-chatgpt/live-speed.json`（权限 600），并每 10 秒把该 10 秒的平均速度写入 `~/.config/copilot-chatgpt/speed-heatmap.json`（仅保留最近 24 小时）。Qt 界面每秒读取这些文件更新平滑曲线和热力图，鼠标移到热力图点上会显示对应时间区间和平均速度；StatusWorker 每 5 秒同步其他额度信息。空闲时曲线回落到 0 并标注“空闲”。没有网关实时数据时，界面会回退到从 `~/.codex/sessions/` 会话记录解析的平均速度。
 

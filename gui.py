@@ -2763,6 +2763,7 @@ def main() -> int:
     QGuiApplication.setDesktopFileName("codex-bridge")
     app.setApplicationName("Codex Bridge")
     app.setOrganizationName("copilot-chatgpt")
+    app.setWindowIcon(_app_icon())
     window = MainWindow()
     window.show()
     return app.exec()

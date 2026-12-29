@@ -147,6 +147,112 @@ class ModelTests(unittest.TestCase):
             bridge.merge(config, catalog, {"models": "invalid"}, [model()])
 
 
+def model_list_response(*ids):
+    return json.dumps({"data": [{"id": name} for name in ids]}).encode("utf-8")
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, size=-1):
+        return self.body[:size] if size >= 0 else self.body
+
+
+class ProviderModelTests(unittest.TestCase):
+    def test_fetch_model_ids_filters_non_chat_and_rejects_empty(self):
+        opener = Mock()
+        opener.open.return_value = FakeResponse(
+            model_list_response(
+                "qwen3.8-max",
+                "text-embedding-v4",
+                "gpt-4o-audio-preview",
+                "qwen3.8-max",
+                "qwen-next",
+            )
+        )
+        with patch.object(bridge.urllib.request, "build_opener", return_value=opener):
+            ids = bridge.fetch_model_ids("https://example.test/models", "sk-test", "Test")
+        self.assertEqual(ids, ["qwen3.8-max", "qwen-next"])
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer sk-test")
+        opener.open.return_value = FakeResponse(model_list_response("text-embedding-v4"))
+        with patch.object(bridge.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaises(ValueError):
+                bridge.fetch_model_ids("https://example.test/models", "sk-test", "Test")
+
+    def test_discover_provider_models_reads_saved_keys_and_skips_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deepseek = root / "deepseek.env"
+            token_plan = root / "token-plan.env"
+            deepseek.write_text("API_GPT_DEEPSEEK=sk-deepseek\n")
+            token_plan.write_text("API_GPT_TOKEN_PLAN=sk-sp-token-plan\n")
+            calls = {}
+
+            def fake_fetch(url, key, label):
+                calls[label] = (url, key)
+                if label == "Token Plan":
+                    raise ValueError("temporary failure")
+                return ["deepseek-next"]
+
+            with patch.multiple(bridge, DEEPSEEK_ENV=deepseek, TOKEN_PLAN_ENV=token_plan), \
+                 patch.dict(os.environ, {}, clear=True), \
+                 patch.object(bridge, "fetch_model_ids", side_effect=fake_fetch):
+                result = bridge.discover_provider_models()
+        self.assertEqual(result, {"deepseek": ["deepseek-next"], "token_plan": None})
+        self.assertEqual(
+            calls["DeepSeek"],
+            (bridge.DEEPSEEK_BASE_URL + "/models", "sk-deepseek"),
+        )
+        self.assertEqual(
+            calls["Token Plan"],
+            (bridge.TOKEN_PLAN_BASE_URL + "/models", "sk-sp-token-plan"),
+        )
+
+    def test_ensure_deepseek_models_adds_discovers_and_hides_stale_models(self):
+        config = {"model_list": []}
+        catalog = {"models": []}
+        bridge.ensure_deepseek_models(config, catalog, ["deepseek-flash", "deepseek-next"])
+        routes = {route["model_name"]: route for route in config["model_list"]}
+        entries = {entry["slug"]: entry for entry in catalog["models"]}
+        self.assertEqual(set(routes), {"deepseek-flash", "deepseek-next"})
+        self.assertEqual(routes["deepseek-next"]["litellm_params"]["api_base"], bridge.DEEPSEEK_BASE_URL)
+        self.assertEqual(routes["deepseek-next"]["litellm_params"]["model"], "openai/deepseek-next")
+        self.assertEqual(entries["deepseek-next"]["visibility"], "list")
+        self.assertEqual(entries["deepseek-next"]["display_name"], "deepseek-next")
+
+        bridge.ensure_deepseek_models(config, catalog, ["deepseek-flash"])
+        entries = {entry["slug"]: entry for entry in catalog["models"]}
+        self.assertEqual(entries["deepseek-next"]["visibility"], "hide")
+        self.assertIn("deepseek-next", {route["model_name"] for route in config["model_list"]})
+
+        bridge.ensure_deepseek_models(config, catalog)
+        entries = {entry["slug"]: entry for entry in catalog["models"]}
+        self.assertEqual(set(entries), {"deepseek-flash", "deepseek-v4-pro", "deepseek-next"})
+        self.assertEqual(entries["deepseek-v4-pro"]["visibility"], "list")
+
+    def test_ensure_token_plan_models_uses_discovered_list_and_hides_missing(self):
+        config = {"model_list": []}
+        catalog = {"models": []}
+        bridge.ensure_token_plan_models(config, catalog)
+        bridge.ensure_token_plan_models(config, catalog, ["qwen3.8-max", "glm-6"])
+        entries = {entry["slug"]: entry for entry in catalog["models"]}
+        self.assertEqual(entries["token-plan-qwen3.8-max"]["visibility"], "list")
+        self.assertEqual(entries["token-plan-glm-6"]["visibility"], "list")
+        self.assertEqual(entries["token-plan-glm-6"]["display_name"], "Token Plan glm-6")
+        self.assertEqual(entries["token-plan-auto"]["visibility"], "hide")
+        routes = {route["model_name"]: route for route in config["model_list"]}
+        self.assertEqual(routes["token-plan-glm-6"]["litellm_params"]["model"], "openai/glm-6")
+        self.assertEqual(len(routes), len(bridge.TOKEN_PLAN_MODELS) + 1)
+
+
 class ToolCallRepairConfigTests(unittest.TestCase):
     def test_enable_adds_callback_without_clobbering_existing_callbacks(self):
         config = {}
@@ -199,6 +305,7 @@ class SyncTests(unittest.TestCase):
             error = subprocess.CalledProcessError(1, ["systemctl"])
             with patch.multiple(bridge, CONFIG_FILE=cfg, CATALOG_FILE=cat, STATE_FILE=state, IS_MACOS=False), \
                  patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(bridge, "discover_provider_models", return_value={"deepseek": None, "token_plan": None}), \
                  patch.object(bridge, "client_busy", return_value=False), \
                  patch.object(bridge.subprocess, "run", return_value=Mock(returncode=1)), \
                  patch.object(bridge, "systemctl", side_effect=[error, None]) as ctl:
@@ -218,6 +325,7 @@ class SyncTests(unittest.TestCase):
             replies = [Mock(returncode=0), Mock(returncode=1, stderr="boom"), Mock(returncode=0)]
             with patch.multiple(bridge, CONFIG_FILE=cfg, CATALOG_FILE=cat, STATE_FILE=state, IS_MACOS=True), \
                  patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(bridge, "discover_provider_models", return_value={"deepseek": None, "token_plan": None}), \
                  patch.object(bridge, "client_busy", return_value=False), \
                  patch.object(bridge, "launchctl", side_effect=replies) as ctl, \
                  patch.object(bridge, "wait_ready") as ready:
@@ -242,6 +350,7 @@ class SyncTests(unittest.TestCase):
             cat.write_text(json.dumps({"models": []}))
             with patch.multiple(bridge, CONFIG_FILE=cfg, CATALOG_FILE=cat, STATE_FILE=state, IS_MACOS=False), \
                  patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(bridge, "discover_provider_models", return_value={"deepseek": None, "token_plan": None}), \
                  patch.object(bridge, "client_busy", return_value=False), \
                  patch.object(bridge.subprocess, "run", return_value=Mock(returncode=1)), \
                  patch.object(bridge, "systemctl"):
@@ -266,6 +375,41 @@ class SyncTests(unittest.TestCase):
             self.assertTrue(monitor.exists())
             self.assertEqual(monitor.read_text(), bridge.speed_monitor_source().read_text())
 
+    def test_sync_updates_discovered_provider_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg, cat, state = (root / name for name in ("config.yaml", "models.json", "state.json"))
+            cfg.write_text(bridge.yaml.safe_dump({
+                "model_list": [
+                    {
+                        "model_name": "deepseek-flash",
+                        "litellm_params": {"model": "openai/deepseek-flash", "api_base": bridge.DEEPSEEK_BASE_URL},
+                    },
+                    {"model_name": "token-plan-auto", "litellm_params": {"model": "openai/auto", "api_base": bridge.TOKEN_PLAN_BASE_URL}},
+                ]
+            }))
+            cat.write_text(json.dumps({"models": [{"slug": "deepseek-flash"}, {"slug": "token-plan-auto"}]}))
+            with patch.multiple(bridge, CONFIG_FILE=cfg, CATALOG_FILE=cat, STATE_FILE=state, IS_MACOS=False), \
+                 patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(
+                     bridge,
+                     "discover_provider_models",
+                     return_value={"deepseek": ["deepseek-next"], "token_plan": ["glm-6"]},
+                 ), \
+                 patch.object(bridge, "client_busy", return_value=False), \
+                 patch.object(bridge.subprocess, "run", return_value=Mock(returncode=1)), \
+                 patch.object(bridge, "systemctl"):
+                bridge.sync_locked()
+            config = bridge.yaml.safe_load(cfg.read_text())
+            route_names = {route["model_name"] for route in config["model_list"]}
+            self.assertIn("deepseek-next", route_names)
+            self.assertIn("token-plan-glm-6", route_names)
+            entries = {entry["slug"]: entry for entry in json.loads(cat.read_text())["models"]}
+            self.assertEqual(entries["deepseek-next"]["visibility"], "list")
+            self.assertEqual(entries["deepseek-flash"]["visibility"], "hide")
+            self.assertEqual(entries["token-plan-glm-6"]["visibility"], "list")
+            self.assertEqual(entries["token-plan-auto"]["visibility"], "hide")
+
     def test_active_client_defers_without_writing(self):
         with patch.object(bridge, "fetch_models", return_value=[model()]), \
              patch.object(bridge, "client_busy", return_value=True), \
@@ -281,6 +425,7 @@ class SyncTests(unittest.TestCase):
             cat.write_text(json.dumps({"models": []}))
             with patch.multiple(bridge, CONFIG_FILE=cfg, CATALOG_FILE=cat, STATE_FILE=state, IS_MACOS=False), \
                  patch.object(bridge, "fetch_models", return_value=[model()]), \
+                 patch.object(bridge, "discover_provider_models", return_value={"deepseek": None, "token_plan": None}), \
                  patch.object(bridge, "client_busy", side_effect=[False, True]), \
                  patch.object(bridge.subprocess, "run", return_value=Mock(returncode=1)), \
                  patch.object(bridge, "systemctl") as ctl:

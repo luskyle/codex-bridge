@@ -1,6 +1,6 @@
 # Codex + DeepSeek + 阿里云百炼 Token Plan + GitHub Copilot
 
-在使用 Codex 配置的 ChatGPT 桌面端、Codex CLI 中，通过本地网关切换 DeepSeek、阿里云百炼 Token Plan（个人版）和 GitHub Copilot 模型。GitHub Copilot 可用模型从当前账号自动发现，支持 Responses 和 Chat Completions 两类上游；Token Plan 个人版模型使用官方 Responses API。
+在使用 Codex 配置的 ChatGPT 桌面端、Codex CLI 中，通过本地网关切换 DeepSeek、阿里云百炼 Token Plan（个人版）和 GitHub Copilot 模型。GitHub Copilot 可用模型从当前账号自动发现，DeepSeek 和 Token Plan 可用模型从各自 `/models` 接口同步，支持 Responses 和 Chat Completions 两类上游；Token Plan 个人版模型使用官方 Responses API。
 
 > 这是非官方项目，不属于 OpenAI、DeepSeek、阿里云或 GitHub。这里的 ChatGPT 桌面端是**使用 Codex 配置的客户端**，不适用于 chatgpt.com，也不代表所有同名客户端都支持自定义模型目录。Copilot 的第三方接入可能受服务条款、组织策略和版本变化影响，请自行确认使用权限。
 
@@ -15,7 +15,7 @@ Codex 客户端 ──(Responses, 127.0.0.1)──> LiteLLM
 
 DeepSeek 本身原生支持 Responses API，单独使用 DeepSeek **不需要网关**。网关用于在同一个提供商入口切换多家的模型，以及适配 Copilot 的接口。Copilot 订阅不包含 DeepSeek 或 Token Plan API 费用；Token Plan 模型调用消耗套餐额度（超出后可能返回 429）；Copilot 模型调用也可能消耗订阅额度或高级请求，具体以各供应商计费为准。对话、工具结果及发送的文件内容会传给所选模型的供应商。
 
-同步程序每五分钟查询当前账号的 Copilot 模型列表，只添加账号可见、已启用且声明支持流式输出和工具调用的聊天模型。模型的端点、上下文、推理强度和视觉能力从账号返回的元数据生成；模型兼容性依赖 LiteLLM、Codex 和上游，不能保证未来所有模型均可用。失去访问权限的已管理模型从选择器隐藏，但路由保留以免直接破坏旧会话；已撤销的模型仍可能调用失败。
+同步程序每五分钟查询当前账号的 Copilot 模型列表，只添加账号可见、已启用且声明支持流式输出和工具调用的聊天模型；配置了对应 API Key 时，还会查询 DeepSeek `/models` 和 Token Plan `/models` 更新平台可用模型，未配置 Key 或查询失败时保留内置/已有列表。Copilot 模型的端点、上下文、推理强度和视觉能力从账号返回的元数据生成；其他平台的已知模型使用内置元数据，新发现的模型使用通用默认元数据。模型兼容性依赖 LiteLLM、Codex 和上游，不能保证未来所有模型均可用。失去访问权限或不在平台返回列表中的已管理模型从选择器隐藏，但路由保留以免直接破坏旧会话；已撤销的模型仍可能调用失败。
 
 网关会在转发 `/v1/responses` 请求前修复工具调用历史：把被用户消息、推理项等隔开的 `function_call_output` / `custom_tool_call_output` 移回对应工具调用之后，并为缺失输出的旧工具调用补上占位结果，避免严格上游以 `No tool output found for tool call ...` 拒绝整个会话。`sync` 会把修复模块安装到 `~/.config/copilot-chatgpt/tool_call_repair.py` 并登记到 LiteLLM 的 `callbacks` 中。
 
@@ -102,11 +102,32 @@ conda run -n base python install_linux_desktop.py --bridge-python /path/to/venv/
 - 查看 Token 速度平滑曲线图：网关实时采样流式输出速度（每秒一个采样点），在界面中绘制滚动曲线，并标注最新、最高和平均速度（平均速度按非空闲采样点计算）；曲线下方显示 24 行 × 360 列的 24 小时 Token 热力图，每 10 秒一个点、按该 10 秒平均速度着色（0-500 tok/s 分档，速度越高颜色越红，超过 500 按最深红色），鼠标悬停可查看时间区间与平均速度；
 - 一键启动、停止、重启本地网关；
 - 在界面中安全保存 DeepSeek API key、Token Plan 个人版 API key 和用于查询 Token Plan 余量的阿里云 AccessKey，保存 API key 后自动重启网关；
-- 切换 Codex 默认模型（切换后需完全退出并重新打开 ChatGPT/Codex）；
-- 登录或重新授权 GitHub Copilot、立即同步模型、一键配置 Bridge 与 Codex（自动创建/修复 `~/.codex/config.toml`、模型目录和后台服务）；
-- 打开用量面板、配置目录、日志目录和 Codex 目录。
+- 通过本地 Key 配置文件导入/导出上述 Key，方便在不同电脑之间迁移；
+- 左侧 tab 在“概览”“模型”“凭据”“监控”“服务”“日志”之间切换；
+- 启动界面时自动同步各平台可用模型（客户端占用时会推迟），也可在“模型”页点击“同步模型”手动更新；
+- 在“模型”页搜索、按提供商和模型系列筛选并切换 Codex 默认模型（切换后需完全退出并重新打开 ChatGPT/Codex）；
+- 在“凭据”页登录或重新授权 GitHub Copilot；在“服务”页一键配置 Bridge 与 Codex（自动创建/修复 `~/.codex/config.toml`、模型目录和后台服务）；
+- 在“监控”页打开用量面板，在“日志”页打开配置目录、日志目录和 Codex 目录。
 
 同步模型和一键配置仍然需要先完全退出 ChatGPT/Codex 客户端；若检测到客户端正在运行，界面会提示更新已推迟。
+
+## 本地 Key 配置文件
+
+为方便在多台电脑之间迁移凭据，Codex Bridge 界面“凭据”页提供“本地 Key 配置文件”区域，支持导入或导出 DeepSeek API Key、Token Plan API Key 和阿里云 AccessKey。文件可使用 `KEY=VALUE` 的 `.env` 格式（`#` 开头为注释，可带 `export ` 前缀），也可使用 JSON 对象；支持的环境变量名为：
+
+```bash
+API_GPT_DEEPSEEK=sk-...
+API_GPT_TOKEN_PLAN=sk-sp-...
+ALIBABA_CLOUD_ACCESS_KEY_ID=...
+ALIBABA_CLOUD_ACCESS_KEY_SECRET=...
+```
+
+JSON 文件中也可以使用 `deepseek_api_key`、`token_plan_api_key`、`aliyun_access_key_id`、`aliyun_access_key_secret` 别名。
+
+- 默认路径为仓库根目录下的 `local-keys.env`（已加入 `.gitignore`，不会提交到 Git）；也可以在界面中修改路径或点击“选择文件…”。
+- 点击“导入到 Bridge”会把文件中的 Key 写入 `~/.config/copilot-chatgpt/deepseek.env` 和 `token-plan.env`（权限 `600`）；网关运行时自动重启。文件中未包含的 Key 保持不变。
+- 点击“导出当前 Key”会把当前已配置的 Key 写入该文件（权限 `600`），复制到另一台电脑后导入即可。导出文件为明文，请妥善保管并避免提交到 Git。
+- GitHub Copilot 授权（`~/.config/copilot-chatgpt/github-token/`）不包含在该文件中，需要在每台电脑单独登录。
 
 ## 阿里云百炼 Token Plan（个人版）
 
@@ -216,7 +237,7 @@ Token 速度由网关侧的 `speed_monitor.py` 回调实时统计：`sync`/`setu
 .venv/bin/python bridge.py sync
 ```
 
-`sync` 会安装或更新工具调用历史修复模块和流式速度监控模块；更新仓库代码后执行一次 `sync`，再重启客户端即可让已有会话继续使用修复后的网关。
+`sync` 会同步 GitHub Copilot、DeepSeek 和 Token Plan 的可用模型，并安装或更新工具调用历史修复模块和流式速度监控模块；更新仓库代码或供应商模型列表后执行一次 `sync`，再重启客户端即可让已有会话继续使用修复后的网关。图形界面启动时也会自动执行一次同步，若 ChatGPT/Codex 正在运行则只记录推迟提示，不会弹出阻塞窗口。
 
 也可以直接用命令行启动、停止或重启网关：
 
@@ -264,8 +285,8 @@ rm ~/Library/LaunchAgents/com.copilot-chatgpt.gateway.plist ~/Library/LaunchAgen
 
 ## 安全与限制
 
-- 网关仅监听 `127.0.0.1:41437`，使用随机主密钥鉴权；本机其他用户仍可能访问监听端口，保护好密钥文件。密钥和 GitHub 授权位于权限受限的用户配置目录（DeepSeek、Token Plan 和 GitHub 授权分别保存在 `deepseek.env`、`token-plan.env` 和 `github-token/`），不写入仓库。
-- 目录同步只向固定的 `https://api.githubcopilot.com/models` 发送 GitHub 授权，不跟随重定向。默认 GitHub.com 账号已验证；企业自托管端点未实现。
+- 网关仅监听 `127.0.0.1:41437`，使用随机主密钥鉴权；本机其他用户仍可能访问监听端口，保护好密钥文件。密钥和 GitHub 授权位于权限受限的用户配置目录（DeepSeek、Token Plan 和 GitHub 授权分别保存在 `deepseek.env`、`token-plan.env` 和 `github-token/`），不写入仓库。用于导入/导出的本地 Key 配置文件（默认 `local-keys.env`）为明文且不加密，请仅保存在可信位置并确认未提交到 Git。
+- 目录同步只向固定的 `https://api.githubcopilot.com/models` 发送 GitHub 授权，并分别向 `https://api.deepseek.com/models` 和 Token Plan 兼容模式 `/models` 发送对应的 API Key，均不跟随重定向。默认 GitHub.com 账号已验证；企业自托管端点未实现。
 - LiteLLM 遥测被禁用，模型成本表使用本地副本；供应商本身仍会处理 API 请求。使用前请审阅依赖及其隐私条款。
 - 不会测试或保证自动发现的每个模型、每档推理强度、图片输入、电脑操作、联网搜索、并行工具及长上下文在当前版本均可用。能力声明和实际服务可能发生变化。
 - 定时更新不会静默丢弃不支持的推理参数；不兼容时请求会返回错误。请勿公开日志、配置、会话或凭据。

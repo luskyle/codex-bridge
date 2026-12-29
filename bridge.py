@@ -52,6 +52,7 @@ TOKEN_FILE = CONFIG / "github-token/access-token"
 ENV_FILE = CONFIG / "service.env"
 DEEPSEEK_ENV = CONFIG / "deepseek.env"
 TOKEN_PLAN_ENV = CONFIG / "token-plan.env"
+DEEPSEEK_KEY_ENV = "API_GPT_DEEPSEEK"
 TOKEN_PLAN_KEY_ENV = "API_GPT_TOKEN_PLAN"
 PORT = 41437
 USAGE_PORT = 41438
@@ -63,6 +64,10 @@ TOOL_CALL_REPAIR_CALLBACK = "tool_call_repair.proxy_handler_instance"
 SPEED_MONITOR_MODULE = "speed_monitor.py"
 SPEED_MONITOR_CALLBACK = "speed_monitor.proxy_handler_instance"
 MODEL_URL = "https://api.githubcopilot.com/models"
+MODEL_RESPONSE_LIMIT = 4 * 1024 * 1024
+CHAT_MODEL_EXCLUDE = re.compile(
+    r"(?:^|[-_/:])(?:embed(?:ding)?|rerank|tts|asr|speech|audio|whisper|moderation|dall-e|image-generation|video-generation)(?:$|[-_/:])"
+)
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEEPSEEK_REASONING_EFFORTS = ["low", "high", "max"]
@@ -352,13 +357,86 @@ def fetch_models() -> list[dict]:
         raise ValueError("The GitHub Copilot token file is empty; run login.")
     request = urllib.request.Request(MODEL_URL, headers=get_copilot_default_headers(token))
     with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
-        body = response.read(4 * 1024 * 1024 + 1)
-    if len(body) > 4 * 1024 * 1024:
+        body = response.read(MODEL_RESPONSE_LIMIT + 1)
+    if len(body) > MODEL_RESPONSE_LIMIT:
         raise ValueError("Copilot model response is unexpectedly large.")
     result = json.loads(body)
     if not isinstance(result, dict) or not isinstance(result.get("data"), list):
         raise ValueError("Copilot returned an invalid model list.")
     return result["data"]
+
+
+def provider_api_key(name: str, path: Path) -> str:
+    value = os.environ.get(name, "").strip()
+    return value or read_env_value(path, name)
+
+
+def fetch_model_ids(url: str, api_key: str, label: str) -> list[str]:
+    if not api_key or any(c in api_key for c in "\r\n"):
+        raise ValueError("API key is missing or invalid.")
+    system_proxy.apply_to_environ()
+    request = urllib.request.Request(
+        url,
+        headers={"Authorization": "Bearer " + api_key, "Accept": "application/json"},
+    )
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=20) as response:
+        body = response.read(MODEL_RESPONSE_LIMIT + 1)
+    if len(body) > MODEL_RESPONSE_LIMIT:
+        raise ValueError(f"{label} model response is unexpectedly large.")
+    try:
+        result = json.loads(body)
+    except ValueError as error:
+        raise ValueError(f"{label} returned an invalid model list.") from error
+    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+        raise ValueError(f"{label} returned an invalid model list.")
+    ids: list[str] = []
+    seen: set[str] = set()
+    for item in result["data"]:
+        name = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if (
+            not name
+            or name in seen
+            or any(c in name for c in "\r\n\t ")
+            or CHAT_MODEL_EXCLUDE.search(name)
+        ):
+            continue
+        seen.add(name)
+        ids.append(name)
+    if not ids:
+        raise ValueError(f"No compatible {label} models were returned; keeping existing configuration.")
+    return ids
+
+
+def discover_provider_models() -> dict[str, list[str] | None]:
+    discovered: dict[str, list[str] | None] = {"deepseek": None, "token_plan": None}
+    providers = (
+        (
+            "deepseek",
+            "DeepSeek",
+            DEEPSEEK_KEY_ENV,
+            DEEPSEEK_ENV,
+            DEEPSEEK_BASE_URL.rstrip("/") + "/models",
+        ),
+        (
+            "token_plan",
+            "Token Plan",
+            TOKEN_PLAN_KEY_ENV,
+            TOKEN_PLAN_ENV,
+            TOKEN_PLAN_BASE_URL.rstrip("/") + "/models",
+        ),
+    )
+    for key, label, env_name, env_path, url in providers:
+        api_key = provider_api_key(env_name, env_path)
+        if not api_key:
+            continue
+        try:
+            discovered[key] = fetch_model_ids(url, api_key, label)
+        except (OSError, ValueError) as error:
+            print(f"{label} model sync skipped: {error}", file=sys.stderr)
+    return discovered
 
 
 def eligible_models(models: list[dict]) -> list[dict]:
@@ -451,11 +529,47 @@ def catalog_entry(model: dict, priority: int) -> dict:
     return entry.model_dump(mode="json", exclude_none=True)
 
 
-def deepseek_catalog_entry(slug: str) -> dict:
+def deepseek_model_spec(slug: str, priority: int | None = None) -> dict:
+    spec = DEEPSEEK_MODELS.get(slug)
+    if spec is not None:
+        return spec
+    return {
+        "display_name": slug,
+        "description": f"DeepSeek model: {slug}",
+        "context_window": 1048576,
+        "supports_vision": False,
+        "supports_search_tool": False,
+        "priority": 200 if priority is None else priority,
+    }
+
+
+def deepseek_route(slug: str, spec: dict | None = None) -> dict:
+    spec = spec or deepseek_model_spec(slug)
+    return {
+        "model_name": slug,
+        "litellm_params": {
+            "model": "openai/" + slug,
+            "api_base": DEEPSEEK_BASE_URL,
+            "api_key": "os.environ/" + DEEPSEEK_KEY_ENV,
+        },
+        "model_info": {
+            "mode": "responses",
+            "supported_endpoints": ["/v1/responses"],
+            "max_input_tokens": spec["context_window"],
+            "supports_reasoning": True,
+            "supported_reasoning_efforts": DEEPSEEK_REASONING_EFFORTS,
+            "supports_function_calling": True,
+            "supports_parallel_function_calling": True,
+            "supports_vision": spec["supports_vision"],
+        },
+    }
+
+
+def deepseek_catalog_entry(slug: str, spec: dict | None = None) -> dict:
     from litellm.proxy.common_utils.codex_model_catalog import codex_base_instructions
     from litellm.proxy.common_utils.codex_model_translation import CodexCapabilities, codex_fallback_entry
 
-    spec = DEEPSEEK_MODELS[slug]
+    spec = spec or deepseek_model_spec(slug)
     capabilities = CodexCapabilities(
         context_window=spec["context_window"],
         supports_vision=spec["supports_vision"],
@@ -492,8 +606,25 @@ def deepseek_catalog_entry(slug: str) -> dict:
     return entry
 
 
-def token_plan_route(slug: str) -> dict:
-    spec = TOKEN_PLAN_MODELS[slug]
+def token_plan_model_spec(slug: str, priority: int | None = None) -> dict:
+    spec = TOKEN_PLAN_MODELS.get(slug)
+    if spec is not None:
+        return spec
+    return {
+        "display_name": slug,
+        "description": f"DashScope model: {slug}",
+        "default_reasoning_level": "medium",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "context_window": 1000000,
+        "supports_vision": False,
+        "supports_image_detail_original": False,
+        "supports_parallel_tool_calls": False,
+        "priority": 200 if priority is None else priority,
+    }
+
+
+def token_plan_route(slug: str, spec: dict | None = None) -> dict:
+    spec = spec or token_plan_model_spec(slug)
     return {
         "model_name": TOKEN_PLAN_MODEL_PREFIX + slug,
         "litellm_params": {
@@ -514,11 +645,11 @@ def token_plan_route(slug: str) -> dict:
     }
 
 
-def token_plan_catalog_entry(slug: str) -> dict:
+def token_plan_catalog_entry(slug: str, spec: dict | None = None) -> dict:
     from litellm.proxy.common_utils.codex_model_catalog import codex_base_instructions
     from litellm.proxy.common_utils.codex_model_translation import CodexCapabilities, codex_fallback_entry
 
-    spec = TOKEN_PLAN_MODELS[slug]
+    spec = spec or token_plan_model_spec(slug)
     capabilities = CodexCapabilities(
         context_window=spec["context_window"],
         supports_vision=spec["supports_vision"],
@@ -588,21 +719,123 @@ def ensure_codex_catalog() -> None:
         print(f"Added provider models to Codex catalog: {CATALOG_FILE}")
 
 
-def ensure_token_plan_models(config: dict, catalog: dict) -> None:
+def _matches_provider_route(route: dict, base_url: str) -> bool:
+    params = route.get("litellm_params")
+    if not isinstance(params, dict):
+        return False
+    model = params.get("model")
+    api_base = params.get("api_base")
+    return (
+        isinstance(model, str)
+        and model.startswith("openai/")
+        and isinstance(api_base, str)
+        and api_base.rstrip("/") == base_url.rstrip("/")
+    )
+
+
+def _ensure_provider_models(
+    config: dict,
+    catalog: dict,
+    *,
+    label: str,
+    prefix: str,
+    builtin_slugs: tuple[str, ...],
+    discovered: list[str] | None,
+    base_url: str,
+    route_builder,
+    entry_builder,
+) -> None:
     routes = config.get("model_list")
     entries = catalog.get("models")
     if not isinstance(routes, list) or not isinstance(entries, list):
         raise ValueError("Gateway or catalog model list is invalid.")
-    route_names = {route.get("model_name") for route in routes if isinstance(route, dict)}
-    entry_names = {entry.get("slug") for entry in entries if isinstance(entry, dict)}
-    for slug in TOKEN_PLAN_MODELS:
-        name = TOKEN_PLAN_MODEL_PREFIX + slug
-        if name not in route_names:
-            routes.append(token_plan_route(slug))
-            route_names.add(name)
-        if name not in entry_names:
-            entries.append(token_plan_catalog_entry(slug))
-            entry_names.add(name)
+    if not all(isinstance(route, dict) for route in routes):
+        raise ValueError(f"Invalid gateway route for {label}.")
+    if not all(isinstance(entry, dict) for entry in entries):
+        raise ValueError(f"Invalid catalog entry for {label}.")
+    route_by_name = {route.get("model_name"): route for route in routes}
+    entry_by_slug = {entry.get("slug"): entry for entry in entries}
+    builtin_names = {prefix + slug for slug in builtin_slugs}
+    if discovered is not None and not discovered:
+        discovered = None
+    slugs = list(dict.fromkeys(builtin_slugs if discovered is None else discovered))
+    active: set[str] = set()
+    for index, slug in enumerate(slugs):
+        name = prefix + slug
+        route = route_by_name.get(name)
+        if (
+            route is not None
+            and name not in builtin_names
+            and not _matches_provider_route(route, base_url)
+        ):
+            print(f"Skipping {name}: the name is already used by an unmanaged entry.", file=sys.stderr)
+            continue
+        priority = 200 + index
+        if route is None:
+            route = route_builder(slug, priority)
+            routes.append(route)
+            route_by_name[name] = route
+        entry = entry_by_slug.get(name)
+        if entry is None:
+            entry = entry_builder(slug, priority)
+            entry["visibility"] = "list"
+            entries.append(entry)
+            entry_by_slug[name] = entry
+        elif entry.get("visibility") == "hide":
+            entry["visibility"] = "list"
+        active.add(name)
+    if discovered is not None:
+        managed = set(builtin_names)
+        managed.update(
+            route.get("model_name")
+            for route in routes
+            if isinstance(route.get("model_name"), str)
+            and _matches_provider_route(route, base_url)
+        )
+        for entry in entries:
+            slug = entry.get("slug")
+            if slug in managed and slug not in active:
+                entry["visibility"] = "hide"
+
+
+def ensure_deepseek_models(
+    config: dict, catalog: dict, models: list[str] | None = None
+) -> None:
+    _ensure_provider_models(
+        config,
+        catalog,
+        label="DeepSeek",
+        prefix="",
+        builtin_slugs=tuple(DEEPSEEK_MODELS),
+        discovered=models,
+        base_url=DEEPSEEK_BASE_URL,
+        route_builder=lambda slug, priority: deepseek_route(
+            slug, deepseek_model_spec(slug, priority)
+        ),
+        entry_builder=lambda slug, priority: deepseek_catalog_entry(
+            slug, deepseek_model_spec(slug, priority)
+        ),
+    )
+
+
+def ensure_token_plan_models(
+    config: dict, catalog: dict, models: list[str] | None = None
+) -> None:
+    _ensure_provider_models(
+        config,
+        catalog,
+        label="Token Plan",
+        prefix=TOKEN_PLAN_MODEL_PREFIX,
+        builtin_slugs=tuple(TOKEN_PLAN_MODELS),
+        discovered=models,
+        base_url=TOKEN_PLAN_BASE_URL,
+        route_builder=lambda slug, priority: token_plan_route(
+            slug, token_plan_model_spec(slug, priority)
+        ),
+        entry_builder=lambda slug, priority: token_plan_catalog_entry(
+            slug, token_plan_model_spec(slug, priority)
+        ),
+    )
 
 
 def merge(config: dict, catalog: dict, state: dict, models: list[dict]) -> tuple[dict, dict, dict]:
@@ -867,11 +1100,13 @@ def sync_locked() -> bool:
     if client_busy():
         print("Client or gateway connection is active; update deferred until idle.")
         return False
+    provider_models = discover_provider_models()
     config = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8"))
     catalog = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.exists() else {}
     config, catalog, state = merge(config, catalog, state, models)
-    ensure_token_plan_models(config, catalog)
+    ensure_deepseek_models(config, catalog, provider_models.get("deepseek"))
+    ensure_token_plan_models(config, catalog, provider_models.get("token_plan"))
     enable_tool_call_repair(config)
     enable_speed_monitor(config)
     outputs = {
@@ -910,6 +1145,10 @@ def sync_locked() -> bool:
             except (subprocess.CalledProcessError, RuntimeError, ValueError, OSError) as rollback_error:
                 raise RuntimeError(f"Synchronization failed and gateway restart failed after rollback: {rollback_error}") from error
         raise
+    if provider_models.get("deepseek") is not None:
+        print(f"Synchronized {len(provider_models['deepseek'])} DeepSeek model routes.")
+    if provider_models.get("token_plan") is not None:
+        print(f"Synchronized {len(provider_models['token_plan'])} Token Plan model routes.")
     print(f"Synchronized {len(state['models'])} Copilot model routes. Restart the client to load the catalog.")
     return True
 
@@ -1254,7 +1493,7 @@ def setup() -> None:
     if not CONFIG_FILE.exists():
         routes = []
         for slug in DEEPSEEK_MODELS:
-            routes.append({"model_name": slug, "litellm_params": {"model": "openai/" + slug, "api_base": DEEPSEEK_BASE_URL, "api_key": "os.environ/API_GPT_DEEPSEEK"}, "model_info": {"mode": "responses", "supported_endpoints": ["/v1/responses"]}})
+            routes.append(deepseek_route(slug))
         for slug in TOKEN_PLAN_MODELS:
             routes.append(token_plan_route(slug))
         atomic_write(CONFIG_FILE, yaml.safe_dump({"model_list": routes, "general_settings": {"master_key": "os.environ/LITELLM_MASTER_KEY"}, "litellm_settings": {"telemetry": False, "callbacks": [TOOL_CALL_REPAIR_CALLBACK, SPEED_MONITOR_CALLBACK]}}, sort_keys=False))

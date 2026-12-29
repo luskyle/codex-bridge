@@ -59,6 +59,107 @@ class GuiHelperTests(unittest.TestCase):
             self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_ID=test-ak\n", env.read_text())
             self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_SECRET=test-secret\n", env.read_text())
 
+    def test_parse_portable_keys_accepts_env_json_and_aliases(self):
+        env_text = (
+            "# local keys\n"
+            "export API_GPT_DEEPSEEK='sk-deepseek'\n"
+            "TOKEN_PLAN_API_KEY=\"sk-sp-token-plan\"\n"
+            "ALIYUN_ACCESS_KEY_ID=test-ak\n"
+            "ALIYUN_ACCESS_KEY_SECRET=test-secret\n"
+            "UNRELATED=value\n"
+        )
+        self.assertEqual(
+            gui.parse_portable_keys(env_text),
+            {
+                "API_GPT_DEEPSEEK": "sk-deepseek",
+                "API_GPT_TOKEN_PLAN": "sk-sp-token-plan",
+                "ALIBABA_CLOUD_ACCESS_KEY_ID": "test-ak",
+                "ALIBABA_CLOUD_ACCESS_KEY_SECRET": "test-secret",
+            },
+        )
+        json_text = '{"deepseek_api_key": "sk-deepseek", "token_plan_key": "sk-sp-token-plan"}'
+        self.assertEqual(
+            gui.parse_portable_keys(json_text),
+            {
+                "API_GPT_DEEPSEEK": "sk-deepseek",
+                "API_GPT_TOKEN_PLAN": "sk-sp-token-plan",
+            },
+        )
+        with self.assertRaises(ValueError):
+            gui.parse_portable_keys("NO_EQUALS")
+        with self.assertRaises(ValueError):
+            gui.parse_portable_keys("# nothing\n")
+
+    def test_import_portable_keys_updates_bridge_env_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deepseek = root / "deepseek.env"
+            token_plan = root / "token-plan.env"
+            portable = root / "local-keys.env"
+            portable.write_text(
+                "API_GPT_DEEPSEEK=sk-deepseek\n"
+                "API_GPT_TOKEN_PLAN=sk-sp-token-plan\n"
+                "ALIBABA_CLOUD_ACCESS_KEY_ID=test-ak\n"
+                "ALIBABA_CLOUD_ACCESS_KEY_SECRET=test-secret\n"
+            )
+            with patch.multiple(bridge, DEEPSEEK_ENV=deepseek, TOKEN_PLAN_ENV=token_plan):
+                labels = gui.import_portable_keys(portable)
+                self.assertEqual(
+                    labels,
+                    [
+                        "DeepSeek API Key",
+                        "Token Plan API Key",
+                        "阿里云 AccessKey ID",
+                        "阿里云 AccessKey Secret",
+                    ],
+                )
+                self.assertEqual(gui.read_deepseek_key(), "sk-deepseek")
+                self.assertEqual(gui.read_token_plan_key(), "sk-sp-token-plan")
+                self.assertEqual(gui.read_aliyun_credentials(), ("test-ak", "test-secret"))
+
+                partial = root / "partial.env"
+                partial.write_text("API_GPT_DEEPSEEK=sk-new-deepseek\n")
+                gui.import_portable_keys(partial)
+                self.assertEqual(gui.read_deepseek_key(), "sk-new-deepseek")
+                self.assertEqual(gui.read_token_plan_key(), "sk-sp-token-plan")
+
+                invalid = root / "invalid.env"
+                invalid.write_text("API_GPT_TOKEN_PLAN=sk-wrong-prefix\n")
+                with self.assertRaises(ValueError):
+                    gui.import_portable_keys(invalid)
+                self.assertEqual(gui.read_token_plan_key(), "sk-sp-token-plan")
+            self.assertEqual(deepseek.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(token_plan.stat().st_mode & 0o777, 0o600)
+
+    def test_export_portable_keys_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deepseek = root / "deepseek.env"
+            token_plan = root / "token-plan.env"
+            exported = root / "local-keys.env"
+            with patch.multiple(bridge, DEEPSEEK_ENV=deepseek, TOKEN_PLAN_ENV=token_plan):
+                gui.save_deepseek_key("sk-deepseek")
+                gui.save_token_plan_key("sk-sp-token-plan")
+                gui.save_aliyun_credentials("test-ak", "test-secret")
+                labels = gui.export_portable_keys(exported)
+                self.assertIn("DeepSeek API Key", labels)
+                self.assertIn("Token Plan API Key", labels)
+                self.assertEqual(exported.stat().st_mode & 0o777, 0o600)
+                content = exported.read_text()
+                self.assertIn("API_GPT_DEEPSEEK=sk-deepseek\n", content)
+                self.assertIn("API_GPT_TOKEN_PLAN=sk-sp-token-plan\n", content)
+                self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_ID=test-ak\n", content)
+                self.assertIn("ALIBABA_CLOUD_ACCESS_KEY_SECRET=test-secret\n", content)
+
+                fresh = root / "fresh"
+                fresh_deepseek = fresh / "deepseek.env"
+                fresh_token_plan = fresh / "token-plan.env"
+                with patch.multiple(
+                    bridge, DEEPSEEK_ENV=fresh_deepseek, TOKEN_PLAN_ENV=fresh_token_plan
+                ):
+                    gui.import_portable_keys(exported)
+                    self.assertEqual(gui.current_portable_keys(), gui.parse_portable_keys(content))
+
     def test_login_banner_line_is_parsed(self):
         match = gui.LOGIN_LINE.search(
             "Please visit https://github.com/login/device and enter code ABCD-1234 to authenticate."
@@ -138,6 +239,53 @@ class GuiHelperTests(unittest.TestCase):
             )
             with patch.object(bridge, "CATALOG_FILE", catalog):
                 self.assertEqual(gui.load_catalog(), [("a", "A", "list"), ("b", "b", "hide")])
+
+    def test_model_groups_classify_models_by_provider(self):
+        self.assertEqual(gui.model_group("deepseek-flash", "DeepSeek-Flash"), "DeepSeek")
+        self.assertEqual(gui.model_group("deepseek-next", "deepseek-next"), "DeepSeek")
+        self.assertEqual(gui.model_group("token-plan-auto", "Token Plan auto"), "Token Plan")
+        self.assertEqual(gui.model_group("token-plan-glm", "glm"), "Token Plan")
+        self.assertEqual(gui.model_group("gpt-5", "Copilot GPT-5"), "GitHub Copilot")
+        self.assertEqual(gui.model_group("deepseek-v3", "Copilot DeepSeek-V3"), "GitHub Copilot")
+        self.assertEqual(gui.model_group("custom", "Custom"), "其他")
+
+        visible = [
+            ("deepseek-flash", "DeepSeek-Flash", "list"),
+            ("token-plan-auto", "Token Plan auto", "list"),
+            ("gpt-5", "Copilot GPT-5", "list"),
+            ("custom", "Custom", "list"),
+            ("deepseek-next", "deepseek-next", "list"),
+            ("token-plan-glm", "glm", "list"),
+        ]
+        grouped = gui.group_models(visible)
+        self.assertEqual(
+            [(group, [slug for slug, _ in items]) for group, items in grouped],
+            [
+                ("DeepSeek", ["deepseek-flash", "deepseek-next"]),
+                ("Token Plan", ["token-plan-auto", "token-plan-glm"]),
+                ("GitHub Copilot", ["gpt-5"]),
+                ("其他", ["custom"]),
+            ],
+        )
+
+    def test_model_family_groups_vendor_models(self):
+        self.assertEqual(gui.model_family("Token Plan", "token-plan-qwen3.8-max"), "Qwen")
+        self.assertEqual(gui.model_family("Token Plan", "qwen3.8-max"), "Qwen")
+        self.assertEqual(gui.model_family("Token Plan", "token-plan-glm-5.4"), "GLM")
+        self.assertEqual(gui.model_family("Token Plan", "token-plan-deepseek-v4-pro"), "DeepSeek")
+        self.assertEqual(gui.model_family("Token Plan", "token-plan-auto"), "自动")
+        self.assertEqual(gui.model_family("Token Plan", "token-plan-future-model"), "其他")
+        self.assertEqual(
+            gui.model_family("GitHub Copilot", "claude-sonnet-4", "Copilot Claude Sonnet 4"),
+            "Anthropic Claude",
+        )
+        self.assertEqual(gui.model_family("GitHub Copilot", "gpt-5-codex"), "OpenAI GPT")
+        self.assertEqual(gui.model_family("GitHub Copilot", "o3-mini"), "OpenAI GPT")
+        self.assertEqual(gui.model_family("GitHub Copilot", "gemini-3-pro"), "Google Gemini")
+        self.assertEqual(gui.model_family("GitHub Copilot", "grok-code-fast-1"), "xAI Grok")
+        self.assertEqual(gui.model_family("GitHub Copilot", "deepseek-v3"), "DeepSeek")
+        self.assertEqual(gui.model_family("GitHub Copilot", "raptor-mini"), "其他")
+        self.assertEqual(gui.model_family("DeepSeek", "deepseek-flash"), "")
 
 
 if __name__ == "__main__":

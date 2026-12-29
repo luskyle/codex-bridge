@@ -3,5 +3,7 @@ __pycache__/
 *.py[cod]
 .env
 *.env
+local-keys.env
+local-keys.json
 access-token
 .coverage

@@ -244,6 +244,11 @@ Token Plan 媒体工具和 GitHub Copilot 图像工具。`sync` 和 `setup` 会�
 - “用 Token Plan 把这段文案合成中文语音，输出 WAV。”
 - “用 Token Plan 把这段会议录音转成文字。”
 
+Codex 插件入口会显示一组可直接点击的建议用法，覆盖用量查看、Token Plan 模型清单、
+图像生成与编辑、GitHub Copilot 图像生成与编辑、视频提交与进度查询、语音合成、语音识别、
+结构化判定、多模型对比、媒体配置检查和批量品牌图生成。也可以按同样格式自行描述
+模型、尺寸、时长、音色、保存目录和是否等待视频完成。
+
 图片、视频和语音结果会立即下载到
 `~/Documents/Codex-Bridge/token-plan-media`，工具会返回可供后续操作使用的绝对文件路径；
 可在请求中指定项目的输出目录。视频是异步任务：`token_plan_submit_video` 返回

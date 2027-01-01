@@ -1,6 +1,6 @@
 {
   "name": "codex-bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Codex Bridge: usage dashboard, token speed, Token Plan media models and GitHub Copilot image generation.",
   "author": {
     "name": "Codex Bridge"
@@ -21,9 +21,24 @@
     "composerIcon": "./assets/icon.svg",
     "logo": "./assets/icon.svg",
     "defaultPrompt": [
-      "显示 DeepSeek、Token Plan 和 GitHub Copilot 的用量与 Token 速度",
-      "用 Token Plan 的 wan2.7-image 生成一张海报",
-      "用 GitHub Copilot 的 gpt-image-2.5-flare 生成一张图片"
+      "打开 Codex Bridge 用量面板，显示 DeepSeek 余额、Token Plan 剩余额度、GitHub Copilot 剩余额度和最近 Token 速度，并说明哪项额度最需要关注。",
+      "列出我当前 Token Plan 账号可用的非对话模型，按图像、视频、语音合成、语音识别、实时语音和决策分组，并注明哪些可以直接生成内容。",
+      "用 Token Plan 的 qwen-image-3.0-pro 生成 2 张 1024×1024 的极简银蓝色耳机产品海报，不要水印，保存到当前项目的 assets/poster 目录。",
+      "用 Token Plan 的 wan2.7-image 生成一张 2K、正方形、未来感咖啡品牌主视觉，包含品牌名“Lumen”，不加水印，保存到 assets/images。",
+      "用 Token Plan 的 wan2.7-image-pro 生成一张 2K 的森系香水广告图，主体居中并留出文案空间，输出到 assets/images，完成后告诉我最终文件路径。",
+      "用 Token Plan 的 qwen-image-3.0-pro 把 ./assets/input.png 改成手绘插画风格，保持主体结构不变，尺寸 1024×1024，另存到 assets/edited。",
+      "用 GitHub Copilot 的 gpt-image-2.5-flare 生成一张 1024×1024 的扁平化应用图标：蓝紫色渐变背景和白色机器人头像，quality 设为 high，保存到 assets/icons。",
+      "用 GitHub Copilot 的 gpt-image-2.5-flare 编辑 ./assets/product.png：保留产品外形，把背景换成浅灰色摄影棚，完成后给我新旧文件路径。",
+      "用 Token Plan 的 happywan 生成一段 5 秒、720P、16:9、带音频的视频：一只橘猫在夕阳下的窗台缓慢转头看向镜头。等待任务完成后下载到 assets/video。",
+      "用 Token Plan 的 wan3.0-video 生成一段 5 秒、1080P、16:9 的城市雨夜延时视频，镜头缓慢推进，提交任务后持续查询进度，完成后保存到 assets/video。",
+      "查询我刚提交的 Token Plan 视频任务：先从我这次会话的上下文中找到最近的 video task_id，等待它完成并下载 MP4 到 assets/video；如果没有未完成任务就告诉我。",
+      "用 qwen-audio-3.0-tts-plus 的 longanhuan_v3.6 音色，把“欢迎使用 Codex Bridge，正在为你合成语音。”合成 WAV 音频，采样率 24000 Hz，保存到 assets/audio。",
+      "用 qwen-audio-3.0-asr-flash 转写 ./assets/audio/meeting.wav，语言提示设为 zh 和 en，返回完整文本、词级时间戳和音频时长。",
+      "用 decision-model 对下面这条评论做结构化判定，区分正常讨论和广告引流，输出 choice、confidence 和 probabilities，并说明阈值如何决定是否转人工：这个项目更新后确实好用，文档也清晰。",
+      "用 qwen-image-3.0-pro、wan2.7-image 和 GitHub Copilot 的 gpt-image-2.5-flare，分别生成同一主题“窗台上的橘猫与夕阳”的 1024×1024 图片，保存到不同子目录，并比较耗时和画面风格。",
+      "读取 ~/.config/copilot-chatgpt/token-plan-media.json，汇总我在 Bridge“媒体”页设置的默认图像模型、视频参数、TTS 音色和输出目录，并说明哪些值会影响下一次 Codex 媒体调用。",
+      "用 Token Plan 的 happywan 做图生视频：先查看我的账号是否支持 happywan，再让我提供首帧图，生成 8 秒、720P、adaptive 宽高比并带音频的视频，完成后下载到 assets/video。",
+      "生成一组 4 张 1024×1024 的品牌视觉延展图：主题为蓝紫色科技风、极简构图，分别包含耳机、手表、机器人头像和数据中心，文件名按主题区分，保存到 assets/brand。"
     ],
     "brandColor": "#2563eb"
   }

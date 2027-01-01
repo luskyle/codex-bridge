@@ -576,8 +576,8 @@ class SetupTests(unittest.TestCase):
             server = plugin_mcp["mcpServers"]["codex_bridge"]
             self.assertIn("codex_bridge_plugin.py", " ".join(server["args"]))
             self.assertEqual(server["tool_timeout_sec"], 600)
-            self.assertTrue((codex / "plugins/cache/codex-copilot-deepseek/codex-bridge/1.0.0/.codex-plugin/plugin.json").exists())
-            self.assertTrue((codex / "plugins/cache/codex-copilot-deepseek/codex-bridge/1.0.0/skills/codex-bridge/SKILL.md").exists())
+            self.assertTrue((codex / "plugins/cache/codex-copilot-deepseek/codex-bridge/1.1.0/.codex-plugin/plugin.json").exists())
+            self.assertTrue((codex / "plugins/cache/codex-copilot-deepseek/codex-bridge/1.1.0/skills/codex-bridge/SKILL.md").exists())
             self.assertFalse((codex / "plugins/cache/codex-copilot-deepseek/copilot-usage").exists())
             self.assertFalse((codex / "plugins/cache/codex-copilot-deepseek/token-plan-media").exists())
             self.assertEqual(doc["tui"]["status_line_provider"]["server"], "codex_bridge")

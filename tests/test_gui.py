@@ -27,6 +27,20 @@ class GuiHelperTests(unittest.TestCase):
         ):
             self.assertIn(name, gui.MainWindow._build_media_page.__code__.co_names)
 
+    def test_media_page_uses_themed_spinboxes_checkbox_and_status(self):
+        source = Path(gui.__file__).read_text(encoding="utf-8")
+        for selector in (
+            "QSpinBox {{",
+            "QSpinBox::up-arrow",
+            "QCheckBox::indicator",
+            "QCheckBox::indicator:checked",
+            "QLabel#mediaStatus",
+        ):
+            self.assertIn(selector, source)
+        self.assertTrue(gui.CHEVRON_UP.exists())
+        self.assertTrue(gui.CHECK_ICON.exists())
+        self.assertIn("_sync_media_field_widths", source)
+
     def test_bridge_python_uses_explicit_override(self):
         with patch.dict(os.environ, {"CODEX_BRIDGE_PYTHON": "/custom/python"}), \
              patch.object(gui, "_python_has_modules", return_value=True) as check:

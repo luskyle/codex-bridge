@@ -35,6 +35,7 @@ except ImportError:  # pragma: no cover - QtSvg ships with PySide6
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QFormLayout,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -68,6 +69,8 @@ BRIDGE_SCRIPT = PROJECT_DIR / "bridge.py"
 ASSETS_DIR = PROJECT_DIR / "assets"
 APP_ICON = ASSETS_DIR / "codex-bridge.svg"
 CHEVRON_DOWN = ASSETS_DIR / "chevron-down.svg"
+CHEVRON_UP = ASSETS_DIR / "chevron-up.svg"
+CHECK_ICON = ASSETS_DIR / "check.svg"
 DEFAULT_KEYS_FILE = PROJECT_DIR / "local-keys.env"
 PORTABLE_KEY_NAMES = (
     "API_GPT_DEEPSEEK",
@@ -1615,42 +1618,63 @@ class MainWindow(QMainWindow):
             "媒体配置",
             "配置 Codex 调用 Token Plan 图像、视频和语音合成模型时的默认参数；工具显式传入的参数优先。",
         )
+        self.media_save_btn = QPushButton("保存媒体配置")
+        self.media_save_btn.setObjectName("primary")
+        self.media_reset_btn = QPushButton("恢复默认")
+        self._page_header_actions["媒体配置"].addWidget(self.media_reset_btn)
+        self._page_header_actions["媒体配置"].addWidget(self.media_save_btn)
+        self.media_status_label = QLabel("")
+        self.media_status_label.setObjectName("mediaStatus")
+        self.media_status_label.hide()
+        layout.addWidget(self.media_status_label)
+
         grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(16)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(18)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
 
         image_panel = Panel("图像生成", "适用于 Codex 的 token_plan_generate_image 工具。")
-        image_form = QGridLayout()
-        image_form.setHorizontalSpacing(10)
-        image_form.setVerticalSpacing(8)
+        image_form = QFormLayout()
+        image_form.setContentsMargins(0, 4, 0, 0)
+        image_form.setHorizontalSpacing(16)
+        image_form.setVerticalSpacing(12)
+        image_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        image_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.media_image_model = QComboBox()
         self.media_image_model.setEditable(True)
         self.media_image_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         for model_id in media.ALL_IMAGE_MODELS:
             provider = "GitHub Copilot" if model_id in media.COPILOT_IMAGE_MODELS else "Token Plan"
-            self.media_image_model.addItem(f"{model_id}  ({provider})", model_id)
+            self.media_image_model.addItem(model_id, model_id)
+            self.media_image_model.setItemData(
+                self.media_image_model.count() - 1,
+                f"由 {provider} 提供",
+                Qt.ItemDataRole.ToolTipRole,
+            )
         self.media_image_size = QLineEdit()
         self.media_image_size.setPlaceholderText("留空由模型决定；例如 1K、2K 或 1024*1024")
         self.media_image_count = QSpinBox()
         self.media_image_count.setRange(1, 6)
-        self.media_image_watermark = QCheckBox("添加可见水印")
-        for row, (label, widget) in enumerate((
+        self.media_image_watermark = QCheckBox("为生成图片添加可见水印")
+        for label, widget in (
             ("默认模型", self.media_image_model),
             ("默认尺寸", self.media_image_size),
             ("默认数量", self.media_image_count),
             ("水印", self.media_image_watermark),
-        )):
-            image_form.addWidget(QLabel(label), row, 0)
-            image_form.addWidget(widget, row, 1)
+        ):
+            widget.setMinimumHeight(40)
+            image_form.addRow(QLabel(label), widget)
         image_panel.body.addLayout(image_form)
         grid.addWidget(image_panel, 0, 0)
 
         video_panel = Panel("视频生成", "适用于 Codex 的 token_plan_submit_video 工具。")
-        video_form = QGridLayout()
-        video_form.setHorizontalSpacing(10)
-        video_form.setVerticalSpacing(8)
+        video_form = QFormLayout()
+        video_form.setContentsMargins(0, 4, 0, 0)
+        video_form.setHorizontalSpacing(16)
+        video_form.setVerticalSpacing(12)
+        video_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        video_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.media_video_model = QComboBox()
         self.media_video_model.addItems(media.DOCUMENTED_MODELS["video_generation"])
         self.media_video_resolution = QComboBox()
@@ -1660,22 +1684,25 @@ class MainWindow(QMainWindow):
         self.media_video_duration = QSpinBox()
         self.media_video_duration.setRange(0, 45)
         self.media_video_duration.setSpecialValueText("不指定（API 默认）")
-        for row, (label, widget) in enumerate((
+        for label, widget in (
             ("默认模型", self.media_video_model),
             ("分辨率", self.media_video_resolution),
             ("宽高比", self.media_video_ratio),
             ("默认时长（秒）", self.media_video_duration),
-        )):
-            video_form.addWidget(QLabel(label), row, 0)
-            video_form.addWidget(widget, row, 1)
+        ):
+            widget.setMinimumHeight(40)
+            video_form.addRow(QLabel(label), widget)
         video_panel.body.addLayout(video_form)
         grid.addWidget(video_panel, 0, 1)
         layout.addLayout(grid)
 
         tts_panel = Panel("语音合成", "适用于 Codex 的 token_plan_synthesize_speech 工具。")
-        tts_form = QGridLayout()
-        tts_form.setHorizontalSpacing(10)
-        tts_form.setVerticalSpacing(8)
+        tts_form = QFormLayout()
+        tts_form.setContentsMargins(0, 4, 0, 0)
+        tts_form.setHorizontalSpacing(16)
+        tts_form.setVerticalSpacing(12)
+        tts_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        tts_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.media_tts_model = QComboBox()
         self.media_tts_model.addItems([media.DEFAULT_TTS_MODEL])
         self.media_tts_model.setEnabled(False)
@@ -1690,15 +1717,15 @@ class MainWindow(QMainWindow):
         self.media_tts_sample_rate.addItems([str(rate) for rate in sorted(media.TTS_SAMPLE_RATES)])
         self.media_tts_language = QComboBox()
         self.media_tts_language.addItems(["", "zh", "en", "ja", "ko"])
-        for row, (label, widget) in enumerate((
+        for label, widget in (
             ("默认模型", self.media_tts_model),
             ("默认音色", self.media_tts_voice),
             ("音频格式", self.media_tts_format),
             ("采样率（Hz）", self.media_tts_sample_rate),
             ("语言提示", self.media_tts_language),
-        )):
-            tts_form.addWidget(QLabel(label), row, 0)
-            tts_form.addWidget(widget, row, 1)
+        ):
+            widget.setMinimumHeight(40)
+            tts_form.addRow(QLabel(label), widget)
         tts_panel.body.addLayout(tts_form)
         voice_hint = QLabel(
             "可从官方系统音色中选择，也可以直接输入自定义音色 ID。"
@@ -1720,15 +1747,6 @@ class MainWindow(QMainWindow):
         self.media_choose_dir_btn = QPushButton("选择目录…")
         output_row.addWidget(self.media_choose_dir_btn)
         output_panel.body.addLayout(output_row)
-        action_row = QHBoxLayout()
-        action_row.setSpacing(10)
-        self.media_save_btn = QPushButton("保存媒体配置")
-        self.media_save_btn.setObjectName("primary")
-        action_row.addWidget(self.media_save_btn)
-        self.media_reset_btn = QPushButton("恢复默认")
-        action_row.addWidget(self.media_reset_btn)
-        action_row.addStretch(1)
-        output_panel.body.addLayout(action_row)
         save_hint = QLabel(
             "保存后立即对新的 Codex 工具调用生效，无需重启网关。"
             "设置保存在仅当前用户可读的 ~/.config/copilot-chatgpt/token-plan-media.json。"
@@ -1760,6 +1778,7 @@ class MainWindow(QMainWindow):
         self.media_tts_sample_rate.setCurrentText(str(settings["tts_sample_rate"]))
         self.media_tts_language.setCurrentText(settings["tts_language"])
         self.media_output_dir.setText(settings["output_dir"])
+        self._sync_media_field_widths()
         voice = settings["tts_voice"]
         matched = self.media_tts_voice.findData(voice)
         if matched >= 0:
@@ -1802,6 +1821,20 @@ class MainWindow(QMainWindow):
             maximum = 45
         self.media_video_duration.setMaximum(maximum)
 
+    def _sync_media_field_widths(self) -> None:
+        """Use one aligned field column per panel rather than letting short values shrink."""
+        columns = (
+            (self.media_image_model, self.media_image_size, self.media_image_count, self.media_image_watermark),
+            (self.media_video_model, self.media_video_resolution, self.media_video_ratio, self.media_video_duration),
+            (self.media_tts_model, self.media_tts_voice, self.media_tts_format, self.media_tts_sample_rate, self.media_tts_language),
+        )
+        for column in columns:
+            widest = max((widget.sizeHint().width() for widget in column if not isinstance(widget, QCheckBox)), default=0)
+            width = max(240, widest)
+            for widget in column:
+                if not isinstance(widget, QCheckBox):
+                    widget.setMinimumWidth(min(width, 420))
+
     def choose_media_output_dir(self) -> None:
         start = Path(self.media_output_dir.text().strip() or str(media.output_directory())).expanduser()
         if not start.is_dir():
@@ -1820,6 +1853,8 @@ class MainWindow(QMainWindow):
             return
         self._load_media_settings()
         self.append_log("媒体配置已保存，新的 Codex 工具调用将使用这些默认值。")
+        self.media_status_label.setText("已保存，新的 Codex 工具调用会立即使用这些默认值。")
+        self.media_status_label.show()
         self.show_toast("媒体配置已保存", 3000)
 
     def reset_media_settings(self) -> None:
@@ -1832,6 +1867,8 @@ class MainWindow(QMainWindow):
             return
         self._load_media_settings()
         self.append_log("媒体配置已恢复默认值。")
+        self.media_status_label.setText("已恢复默认值。")
+        self.media_status_label.show()
         self.show_toast("媒体配置已恢复默认", 3000)
 
     def _build_credentials_page(self) -> QWidget:
@@ -2080,6 +2117,8 @@ class MainWindow(QMainWindow):
 
     def _apply_style(self) -> None:
         chevron = CHEVRON_DOWN.as_posix()
+        chevron_up = CHEVRON_UP.as_posix()
+        check_icon = CHECK_ICON.as_posix()
         self.setStyleSheet(
             f"""
             QMainWindow, QWidget {{ background: #f5f7fb; color: #1e293b; font-size: 13px; }}
@@ -2106,6 +2145,7 @@ class MainWindow(QMainWindow):
             QLabel#sectionTitle {{ font-size: 13px; font-weight: 700; color: #475569; padding: 2px 0; }}
             QLabel#hint {{ color: #7a8aa0; font-size: 12px; }}
             QLabel#emptyHint {{ color: #94a3b8; font-size: 14px; }}
+            QLabel#mediaStatus {{ color: #166534; background: #ecfdf5; border: 1px solid #bbf7d0; border-radius: 10px; padding: 9px 14px; font-size: 12px; }}
 
             QFrame#card, QFrame#panel {{ background: #ffffff; border: 1px solid #e5eaf2; border-radius: 14px; }}
             QFrame#card:hover {{ border-color: #cfd9e8; }}
@@ -2139,6 +2179,18 @@ class MainWindow(QMainWindow):
             QLineEdit, QComboBox {{ background: #ffffff; border: 1px solid #d5dceb; border-radius: 8px; padding: 8px 12px; color: #1e293b; selection-background-color: #bfdbfe; selection-color: #1e3a8a; }}
             QLineEdit:hover, QComboBox:hover {{ border-color: #c3cee0; }}
             QLineEdit:focus, QComboBox:focus {{ border-color: #2563eb; }}
+            QSpinBox {{ background: #ffffff; border: 1px solid #d5dceb; border-radius: 8px; padding: 8px 30px 8px 12px; color: #1e293b; selection-background-color: #bfdbfe; selection-color: #1e3a8a; }}
+            QSpinBox:hover {{ border-color: #c3cee0; }}
+            QSpinBox:focus {{ border-color: #2563eb; }}
+            QSpinBox::up-button, QSpinBox::down-button {{ width: 24px; border: none; background: transparent; subcontrol-origin: border; }}
+            QSpinBox::up-button {{ subcontrol-position: top right; margin: 4px 4px 0 0; }}
+            QSpinBox::down-button {{ subcontrol-position: bottom right; margin: 0 4px 4px 0; }}
+            QSpinBox::up-arrow {{ image: url("{chevron_up}"); width: 12px; height: 12px; }}
+            QSpinBox::down-arrow {{ image: url("{chevron}"); width: 12px; height: 12px; }}
+            QCheckBox {{ color: #334155; spacing: 10px; padding: 8px 0; background: transparent; }}
+            QCheckBox::indicator {{ width: 18px; height: 18px; border: 1px solid #cfd9e8; border-radius: 5px; background: #ffffff; }}
+            QCheckBox::indicator:hover {{ border-color: #93c5fd; }}
+            QCheckBox::indicator:checked {{ background: #2563eb; border-color: #2563eb; image: url("{check_icon}"); }}
             QComboBox {{ padding-right: 30px; }}
             QComboBox::drop-down {{ border: none; width: 28px; subcontrol-origin: padding; subcontrol-position: center right; }}
             QComboBox::down-arrow {{ image: url("{chevron}"); width: 14px; height: 14px; }}

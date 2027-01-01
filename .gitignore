@@ -7,3 +7,5 @@ local-keys.env
 local-keys.json
 access-token
 .coverage
+
+.DS_Store

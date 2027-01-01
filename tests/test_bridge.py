@@ -2,7 +2,9 @@ import copy
 import json
 import os
 import plistlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -173,6 +175,16 @@ class ProviderModelTests(unittest.TestCase):
                 "qwen3.8-max",
                 "text-embedding-v4",
                 "gpt-4o-audio-preview",
+                "wan2.7-image",
+                "wan2.7-image-pro",
+                "qwen-image-3.0-pro",
+                "wan3.0-video",
+                "happywan",
+                "happyhorse-1.1-t2v",
+                "qwen-audio-3.0-tts-plus",
+                "qwen-audio-3.0-asr-flash",
+                "qwen-audio-3.0-realtime-plus",
+                "decision-model",
                 "qwen3.8-max",
                 "qwen-next",
             )
@@ -295,6 +307,44 @@ class ClientBusyTests(unittest.TestCase):
 
 
 class SyncTests(unittest.TestCase):
+    def test_plugin_refresh_detects_source_copy_and_marker_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            (source / "plugin.txt").write_text("plugin")
+            marketplace = root / "installed"
+            shutil.copytree(source, marketplace)
+            marker = root / "codex-plugin.sha256"
+            self.assertTrue(bridge.plugins_need_refresh(source, marketplace, marker))
+            marker.write_text("stale")
+            self.assertTrue(bridge.plugins_need_refresh(source, marketplace, marker))
+            marker.write_text(bridge._plugin_fingerprint(source))
+            self.assertFalse(bridge.plugins_need_refresh(source, marketplace, marker))
+            (source / "plugin.txt").write_text("changed")
+            self.assertTrue(bridge.plugins_need_refresh(source, marketplace, marker))
+            shutil.rmtree(marketplace)
+            self.assertTrue(bridge.plugins_need_refresh(source, marketplace, marker))
+
+    def test_plugin_config_registration_is_idempotent_and_preserves_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            codex = root / ".codex"
+            codex.mkdir()
+            config = codex / "config.toml"
+            config.write_text('model = "keep"\n[plugins."copilot-usage@codex-copilot-deepseek"]\nenabled = true\n')
+            marketplace = root / "marketplace"
+            marketplace.mkdir()
+            with patch.multiple(bridge, CODEX=codex):
+                bridge.ensure_codex_plugin_config(marketplace)
+                first = config.read_text()
+                bridge.ensure_codex_plugin_config(marketplace)
+                self.assertEqual(config.read_text(), first)
+            doc = bridge.tomlkit.parse(first)
+            self.assertEqual(doc["model"], "keep")
+            self.assertTrue(doc["plugins"]["token-plan-media@codex-copilot-deepseek"]["enabled"])
+            self.assertEqual(doc["marketplaces"]["codex-copilot-deepseek"]["source"], str(marketplace))
+
     def test_failed_restart_restores_all_files_and_restarts_old_service(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -517,10 +567,17 @@ class SetupTests(unittest.TestCase):
             self.assertTrue(doc["suppress_unstable_features_warning"])
             self.assertEqual(doc["marketplaces"]["codex-copilot-deepseek"]["source"], str(config / "codex-plugin"))
             self.assertTrue(doc["plugins"]["copilot-usage@codex-copilot-deepseek"]["enabled"])
+            self.assertTrue(doc["plugins"]["token-plan-media@codex-copilot-deepseek"]["enabled"])
             self.assertNotIn("copilot_usage", doc.get("mcp_servers", {}))
             plugin_mcp = json.loads((config / "codex-plugin/plugins/copilot-usage/.mcp.json").read_text())
             self.assertIn("usage_mcp.py", " ".join(plugin_mcp["mcpServers"]["copilot_usage"]["args"]))
+            media_mcp = json.loads((config / "codex-plugin/plugins/token-plan-media/.mcp.json").read_text())
+            media_server = media_mcp["mcpServers"]["token_plan_media"]
+            self.assertIn("token_plan_media_mcp.py", " ".join(media_server["args"]))
+            self.assertEqual(media_server["tool_timeout_sec"], 600)
             self.assertTrue((codex / "plugins/cache/codex-copilot-deepseek/copilot-usage/1.0.0/.codex-plugin/plugin.json").exists())
+            self.assertTrue((codex / "plugins/cache/codex-copilot-deepseek/token-plan-media/1.0.0/.codex-plugin/plugin.json").exists())
+            self.assertTrue((codex / "plugins/cache/codex-copilot-deepseek/token-plan-media/1.0.0/skills/token-plan-media/SKILL.md").exists())
             self.assertEqual(doc["tui"]["status_line_provider"]["server"], "copilot_usage")
             self.assertEqual(doc["tui"]["status_line_provider"]["tool"], "usage_status")
             self.assertEqual(deepseek.read_text(), "API_GPT_DEEPSEEK=test-key\n")

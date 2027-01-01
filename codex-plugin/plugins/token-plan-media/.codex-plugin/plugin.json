@@ -1,0 +1,29 @@
+{
+  "name": "token-plan-media",
+  "version": "1.0.0",
+  "description": "Generate images and videos and synthesize or transcribe audio with Alibaba Cloud Token Plan media models in Codex.",
+  "author": {
+    "name": "Codex Bridge"
+  },
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Token Plan Media",
+    "shortDescription": "Generate images and video, synthesize and transcribe speech",
+    "longDescription": "Adds Codex tools backed by Alibaba Cloud Token Plan's native image, video, speech synthesis, speech recognition and decision APIs. Generated files are saved locally in ~/Documents/Codex-Bridge/token-plan-media.",
+    "developerName": "Codex Bridge",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "composerIcon": "./assets/icon.svg",
+    "logo": "./assets/icon.svg",
+    "defaultPrompt": [
+      "用 Token Plan 的 wan2.7-image 生成一张海报",
+      "用 Token Plan 生成一段视频并保存到本地",
+      "用 Token Plan 把这段文字合成语音"
+    ],
+    "brandColor": "#7c3aed"
+  }
+}

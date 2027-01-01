@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "token_plan_media": {
+      "command": "/Users/luskyle/project/codex-bridge/.venv/bin/python",
+      "args": [
+        "-u",
+        "/Users/luskyle/project/codex-bridge/token_plan_media_mcp.py"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "HOME",
+        "CODEX_HOME"
+      ],
+      "tool_timeout_sec": 600
+    }
+  }
+}

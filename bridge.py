@@ -7,6 +7,7 @@ import argparse
 import copy
 import fcntl
 import getpass
+import hashlib
 import json
 import os
 import plistlib
@@ -23,6 +24,7 @@ import urllib.request
 from pathlib import Path
 
 import system_proxy
+import token_plan_media
 
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
 os.environ["LITELLM_TELEMETRY"] = "False"
@@ -57,6 +59,7 @@ TOKEN_PLAN_KEY_ENV = "API_GPT_TOKEN_PLAN"
 PORT = 41437
 USAGE_PORT = 41438
 PLUGIN_NAME = "copilot-usage"
+TOKEN_PLAN_MEDIA_PLUGIN = "token-plan-media"
 PLUGIN_MARKETPLACE = "codex-copilot-deepseek"
 PLUGIN_VERSION = "1.0.0"
 TOOL_CALL_REPAIR_MODULE = "tool_call_repair.py"
@@ -401,6 +404,7 @@ def fetch_model_ids(url: str, api_key: str, label: str) -> list[str]:
             or name in seen
             or any(c in name for c in "\r\n\t ")
             or CHAT_MODEL_EXCLUDE.search(name)
+            or token_plan_media.classify_model(name) != "text"
         ):
             continue
         seen.add(name)
@@ -1153,11 +1157,67 @@ def sync_locked() -> bool:
     return True
 
 
+def ensure_codex_plugin_config(marketplace: Path) -> None:
+    """Register installed local plugins in config.toml without changing other Codex settings."""
+    config_path = CODEX / "config.toml"
+    if not marketplace.exists() or not config_path.exists():
+        return
+    doc = tomlkit.parse(config_path.read_text(encoding="utf-8"))
+    changed = False
+    marketplaces = doc.get("marketplaces")
+    if not isinstance(marketplaces, dict):
+        marketplaces = tomlkit.table()
+        doc["marketplaces"] = marketplaces
+        changed = True
+    marketplace_table = marketplaces.get(PLUGIN_MARKETPLACE)
+    if not isinstance(marketplace_table, dict):
+        marketplace_table = tomlkit.table()
+        marketplaces[PLUGIN_MARKETPLACE] = marketplace_table
+        changed = True
+    if marketplace_table.get("source_type") != "local":
+        marketplace_table["source_type"] = "local"
+        changed = True
+    if marketplace_table.get("source") != str(marketplace):
+        marketplace_table["source"] = str(marketplace)
+        changed = True
+    plugins = doc.get("plugins")
+    if not isinstance(plugins, dict):
+        plugins = tomlkit.table()
+        doc["plugins"] = plugins
+        changed = True
+    for name in (PLUGIN_NAME, TOKEN_PLAN_MEDIA_PLUGIN):
+        key = f"{name}@{PLUGIN_MARKETPLACE}"
+        plugin_table = plugins.get(key)
+        if not isinstance(plugin_table, dict):
+            plugin_table = tomlkit.table()
+            plugins[key] = plugin_table
+            changed = True
+        if plugin_table.get("enabled") is not True:
+            plugin_table["enabled"] = True
+            changed = True
+    if changed:
+        atomic_write(config_path, tomlkit.dumps(doc))
+
+
 def sync() -> bool:
     CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (CONFIG / "sync.lock").open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return sync_locked()
+        if client_busy():
+            print("Client or gateway connection is active; update deferred until idle.")
+            return False
+        fingerprint_file = CONFIG / "codex-plugin.sha256"
+        executable = str(Path(sys.executable).absolute())
+        marketplace = CONFIG / "codex-plugin"
+        source = Path(__file__).resolve().parent / "codex-plugin"
+        if plugins_need_refresh(source, marketplace, fingerprint_file):
+            marketplace = install_codex_plugin(executable)
+            ensure_codex_plugin_config(marketplace)
+            atomic_write(fingerprint_file, _plugin_fingerprint(source) + "\n")
+        else:
+            ensure_codex_plugin_config(marketplace)
+        result = sync_locked()
+        return result
 
 
 def quoted(value: str) -> str:
@@ -1381,23 +1441,58 @@ def install_codex_plugin(executable: str) -> Path:
     marketplace = CONFIG / "codex-plugin"
     marketplace.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     shutil.copytree(source, marketplace, dirs_exist_ok=True)
-    plugin_dir = marketplace / "plugins" / PLUGIN_NAME
-    mcp = {
-        "mcpServers": {
-            "copilot_usage": {
-                "command": executable,
-                "args": ["-u", str(Path(__file__).resolve().parent / "usage_mcp.py")],
-                "cwd": ".",
-                "env_vars": ["HOME", "CODEX_HOME"],
-            }
+    plugin_servers = (
+        (PLUGIN_NAME, "copilot_usage", "usage_mcp.py", None),
+        (
+            TOKEN_PLAN_MEDIA_PLUGIN,
+            "token_plan_media",
+            "token_plan_media_mcp.py",
+            600,
+        ),
+    )
+    cache_root = CODEX / "plugins" / "cache" / PLUGIN_MARKETPLACE
+    for plugin, server_name, script_name, timeout in plugin_servers:
+        plugin_dir = marketplace / "plugins" / plugin
+        server = {
+            "command": executable,
+            "args": ["-u", str(Path(__file__).resolve().parent / script_name)],
+            "cwd": ".",
+            "env_vars": ["HOME", "CODEX_HOME"],
         }
-    }
-    atomic_write(plugin_dir / ".mcp.json", json.dumps(mcp, indent=2) + "\n", 0o644)
-    cache = CODEX / "plugins" / "cache" / PLUGIN_MARKETPLACE / PLUGIN_NAME / PLUGIN_VERSION
-    if cache.exists():
-        shutil.rmtree(cache)
-    shutil.copytree(plugin_dir, cache)
+        if timeout is not None:
+            server["tool_timeout_sec"] = timeout
+        mcp = {"mcpServers": {server_name: server}}
+        atomic_write(plugin_dir / ".mcp.json", json.dumps(mcp, indent=2) + "\n", 0o644)
+        cache = cache_root / plugin / PLUGIN_VERSION
+        if cache.exists():
+            shutil.rmtree(cache)
+        shutil.copytree(plugin_dir, cache)
     return marketplace
+
+
+def _plugin_fingerprint(marketplace: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(marketplace.rglob("*")):
+        if not path.is_file():
+            continue
+        digest.update(str(path.relative_to(marketplace)).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def plugins_need_refresh(source: Path, marketplace: Path, marker: Path) -> bool:
+    if not marketplace.exists():
+        return True
+    source_fingerprint = _plugin_fingerprint(source)
+    if _plugin_fingerprint(marketplace) != source_fingerprint:
+        return True
+    try:
+        previous = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return True
+    return previous != source_fingerprint
 
 
 def validate_services(files: dict[Path, str]) -> None:
@@ -1515,6 +1610,7 @@ def setup() -> None:
     install_shell_proxy_hook()
     sync_gateway_service_proxy()
     marketplace = install_codex_plugin(executable)
+    atomic_write(CONFIG / "codex-plugin.sha256", _plugin_fingerprint(Path(__file__).resolve().parent / "codex-plugin") + "\n")
     marketplaces = doc.setdefault("marketplaces", tomlkit.table())
     marketplace_table = tomlkit.table()
     marketplace_table["source_type"] = "local"
@@ -1524,6 +1620,9 @@ def setup() -> None:
     plugin_table = tomlkit.table()
     plugin_table["enabled"] = True
     plugins[f"{PLUGIN_NAME}@{PLUGIN_MARKETPLACE}"] = plugin_table
+    media_plugin_table = tomlkit.table()
+    media_plugin_table["enabled"] = True
+    plugins[f"{TOKEN_PLAN_MEDIA_PLUGIN}@{PLUGIN_MARKETPLACE}"] = media_plugin_table
     servers = doc.get("mcp_servers")
     if servers is not None and "copilot_usage" in servers:
         del servers["copilot_usage"]

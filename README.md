@@ -217,6 +217,46 @@ ALIBABA_CLOUD_ACCESS_KEY_SECRET=你的AccessKeySecret
 - 完整账单和用量可在百炼控制台[个人版用量详情](https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal/usage-detail)查看。
 - 相关文档：[Token Plan 权限与使用规范](https://docs.bailian.console.aliyun.com/zh/model-studio/token-plan-permissions-and-usage)、[Token Plan API 认证](https://docs.bailian.console.aliyun.com/zh/model-studio/token-plan-api-authentication)。
 
+## Token Plan 图像、视频与语音
+
+Codex 的模型选择器只接受用 Responses 或 Chat Completions 协议的对话模型。Token Plan
+里的图像生成、视频生成、语音合成、语音识别、实时语音和决策模型使用各自的 HTTP 接口，
+不能作为普通推理模型加入 `models.json`。本项目通过单独的
+`token-plan-media@codex-copilot-deepseek` 插件调用它们：插件里的
+`token_plan_media` MCP 服务提供工具，并配有同名 Skill，让 Codex 根据自然语言请求
+选择专用模型。`sync` 和 `setup` 都会安装并启用该插件，插件复用现有的
+`API_GPT_TOKEN_PLAN`（`sk-sp-` 开头）和系统代理。
+
+| 能力 | 工具 | 默认模型 | 其他常用模型 |
+| --- | --- | --- | --- |
+| 图像生成与编辑 | `token_plan_generate_image` | `qwen-image-3.0-pro` | `wan2.7-image`、`wan2.7-image-pro`、`qwen-image-3.5` |
+| 视频生成 | `token_plan_submit_video` + `token_plan_video_status` | `happywan` | `wan3.0-video`、`happyhorse-1.1-t2v`、`happyhorse-1.1-i2v`、`happyhorse-1.1-r2v` |
+| 语音合成 | `token_plan_synthesize_speech` | `qwen-audio-3.0-tts-plus` | 可通过 `voice` 选择音色 |
+| 语音识别 | `token_plan_transcribe_audio` | `qwen-audio-3.0-asr-flash` | 支持本地文件（受限大小）或公网 URL |
+| 结构化判定 | `token_plan_decision` | `decision-model` | choice / score / noul 问题 |
+| 查看账号模型 | `token_plan_media_models` | — | 按能力列出账号当前可用的 Token Plan 模型 |
+
+直接在 Codex 对话中提出请求即可，例如：
+
+- “用 `wan2.7-image-pro` 生成一张 2K 的产品海报，保存到项目目录。”
+- “用 `happyhorse-1.1-i2v` 把这张首帧图生成 5 秒视频，生成完告诉我文件在哪。”
+- “用 Token Plan 把这段文案合成中文语音，输出 WAV。”
+- “用 Token Plan 把这段会议录音转成文字。”
+
+图片、视频和语音结果会立即下载到
+`~/Documents/Codex-Bridge/token-plan-media`，工具会返回可供后续操作使用的绝对文件路径；
+可在请求中指定项目的输出目录。视频是异步任务：`token_plan_submit_video` 返回
+`task_id`，`token_plan_video_status` 查询进度，成功后下载 MP4。任务 ID 有效期为 24 小时。
+图片生成、视频生成、语音合成和语音识别消耗 Token Plan 额度，会产生相应费用。
+
+当前 MCP 工具没有覆盖实时语音 WebSocket（`qwen-audio-3.0-realtime-plus`）。模型清单
+接口会列出它，但普通对话不能直接调用实时语音。接口说明参见官方
+[Token Plan 接入概览](https://help.aliyun.com/zh/model-studio/token-plan-integration-overview)、
+[图像生成](https://help.aliyun.com/zh/model-studio/token-plan-image-generation)、
+[视频生成](https://help.aliyun.com/zh/model-studio/token-plan-video-generation)、
+[语音合成](https://help.aliyun.com/zh/model-studio/token-plan-speech-synthesis) 和
+[语音识别](https://help.aliyun.com/zh/model-studio/token-plan-speech-recognition)。
+
 ## 用量与 Token 速度
 
 `setup` 会在 Codex 中安装本地插件 `copilot-usage@codex-copilot-deepseek`（源码在仓库的 `codex-plugin/`），并配置用量显示：

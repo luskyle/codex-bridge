@@ -25,13 +25,13 @@ TOOL_DEFINITIONS = [
     },
     {
         "name": "token_plan_generate_image",
-        "title": "调用 Token Plan 生成图片",
+        "title": "调用 Token Plan 或 GitHub Copilot 生成图片",
         "description": (
             "Generate or edit images using Alibaba Cloud Token Plan's native image model "
-            "API (Qwen-Image or Wanxiang). Saves the generated image(s) locally and returns "
-            "their absolute file paths. Use this when the user asks to draw, design or edit "
-            "an image with Token Plan models such as qwen-image-3.0-pro, wan2.7-image or "
-            "wan2.7-image-pro."
+            "API (Qwen-Image or Wanxiang) or GitHub Copilot's image API (gpt-image). "
+            "Saves the generated image(s) locally and returns their absolute file paths. "
+            "Use this when the user asks to draw, design or edit an image with Token Plan "
+            "or GitHub Copilot image models."
         ),
         "inputSchema": {
             "type": "object",
@@ -42,7 +42,7 @@ TOOL_DEFINITIONS = [
                 },
                 "model": {
                     "type": "string",
-                    "description": "Image model ID. Default: the model configured in Codex Bridge (built-in default qwen-image-3.0-pro). Wanxiang: wan2.7-image / wan2.7-image-pro.",
+                    "description": "Image model ID. Default: the model configured in Codex Bridge (built-in default qwen-image-3.0-pro). Token Plan: qwen-image-3.0-pro, wan2.7-image, wan2.7-image-pro; GitHub Copilot: gpt-image-2.5-flare.",
                 },
                 "size": {
                     "type": "string",
@@ -58,6 +58,14 @@ TOOL_DEFINITIONS = [
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "Optional reference image URLs, data URLs or absolute local file paths for image-to-image/editing.",
+                },
+                "quality": {
+                    "type": "string",
+                    "description": "Optional GitHub Copilot gpt-image quality, for example low, medium or high.",
+                },
+                "output_format": {
+                    "type": "string",
+                    "description": "Optional GitHub Copilot gpt-image output format, for example png or jpeg.",
                 },
                 "negative_prompt": {
                     "type": "string",

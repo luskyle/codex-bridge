@@ -221,15 +221,15 @@ ALIBABA_CLOUD_ACCESS_KEY_SECRET=你的AccessKeySecret
 
 Codex 的模型选择器只接受用 Responses 或 Chat Completions 协议的对话模型。Token Plan
 里的图像生成、视频生成、语音合成、语音识别、实时语音和决策模型使用各自的 HTTP 接口，
-不能作为普通推理模型加入 `models.json`。本项目通过单独的
-`token-plan-media@codex-copilot-deepseek` 插件调用它们：插件里的
-`token_plan_media` MCP 服务提供工具，并配有同名 Skill，让 Codex 根据自然语言请求
-选择专用模型。`sync` 和 `setup` 都会安装并启用该插件，插件复用现有的
-`API_GPT_TOKEN_PLAN`（`sk-sp-` 开头）和系统代理。
+不能作为普通推理模型加入 `models.json`。本项目通过统一的
+`codex-bridge@codex-copilot-deepseek` 插件调用它们：这个插件同时提供用量面板、
+Token Plan 媒体工具和 GitHub Copilot 图像工具。`sync` 和 `setup` 会安装并启用该
+单一插件，移除旧的 `copilot-usage`、`token-plan-media` 独立插件，并复用现有的
+`API_GPT_TOKEN_PLAN`（`sk-sp-` 开头）、GitHub Copilot 授权和系统代理。
 
 | 能力 | 工具 | 默认模型 | 其他常用模型 |
 | --- | --- | --- | --- |
-| 图像生成与编辑 | `token_plan_generate_image` | `qwen-image-3.0-pro` | `wan2.7-image`、`wan2.7-image-pro`、`qwen-image-3.5` |
+| 图像生成与编辑 | `token_plan_generate_image` | `qwen-image-3.0-pro` | `wan2.7-image`、`wan2.7-image-pro`、`qwen-image-3.5`、GitHub Copilot `gpt-image-2.5-flare` |
 | 视频生成 | `token_plan_submit_video` + `token_plan_video_status` | `happywan` | `wan3.0-video`、`happyhorse-1.1-t2v`、`happyhorse-1.1-i2v`、`happyhorse-1.1-r2v` |
 | 语音合成 | `token_plan_synthesize_speech` | `qwen-audio-3.0-tts-plus` | 可通过 `voice` 选择音色 |
 | 语音识别 | `token_plan_transcribe_audio` | `qwen-audio-3.0-asr-flash` | 支持本地文件（受限大小）或公网 URL |
@@ -239,6 +239,7 @@ Codex 的模型选择器只接受用 Responses 或 Chat Completions 协议的对
 直接在 Codex 对话中提出请求即可，例如：
 
 - “用 `wan2.7-image-pro` 生成一张 2K 的产品海报，保存到项目目录。”
+- “用 GitHub Copilot 的 `gpt-image-2.5-flare` 生成一张 1024×1024 图片。”
 - “用 `happyhorse-1.1-i2v` 把这张首帧图生成 5 秒视频，生成完告诉我文件在哪。”
 - “用 Token Plan 把这段文案合成中文语音，输出 WAV。”
 - “用 Token Plan 把这段会议录音转成文字。”
@@ -255,7 +256,7 @@ Codex Bridge 侧边栏的“媒体”页可配置 Codex 工具的默认值，保
 `~/.config/copilot-chatgpt/token-plan-media.json`（权限 600），保存后对下一次工具调用生效，
 无需重启网关。工具调用时显式传入的参数优先于界面默认值。
 
-- **图像**：默认模型、输出尺寸、数量和水印开关。
+- **图像**：默认模型、输出尺寸、数量和水印开关；模型列表同时包含 Token Plan 和 GitHub Copilot 图像模型。
 - **视频**：默认模型、分辨率、宽高比和时长；时长留空表示不发送该参数、使用模型 API 的默认时长。
 - **语音合成**：默认音色（官方系统音色下拉，也支持直接输入自定义音色 ID）、音频格式、采样率和语言提示。当前模型固定为 `qwen-audio-3.0-tts-plus`。
 - **输出目录**：可指定所有生成结果的保存目录，留空使用 `~/Documents/Codex-Bridge/token-plan-media`。
@@ -274,10 +275,10 @@ Codex Bridge 侧边栏的“媒体”页可配置 Codex 工具的默认值，保
 
 ## 用量与 Token 速度
 
-`setup` 会在 Codex 中安装本地插件 `copilot-usage@codex-copilot-deepseek`（源码在仓库的 `codex-plugin/`），并配置用量显示：
+`setup` 会在 Codex 中安装本地插件 `codex-bridge@codex-copilot-deepseek`（源码在仓库的 `codex-plugin/`），并配置用量显示和媒体工具：
 
-- **Codex 插件**：插件提供 `copilot_usage` MCP 服务、`usage_status` 工具和 `copilot-usage` 技能。桌面端插件列表中会显示 **Copilot Usage**；可以在输入框通过插件选择/提及它，或直接对 Codex 说“显示用量”。工具调用会以 MCP App 形式打开交互式用量面板，包含 DeepSeek 余额、Token Plan 余量、Copilot 用量进度和最近几轮 Token 速度表格，并定时刷新；如果先显示为内联卡片，展开即可进入侧栏标签页。
-- **Codex CLI 状态栏**：写入 `[tui]` 的 `status_line_provider`，底部状态栏直接显示当前模型、DeepSeek 余额、Token Plan 余量、Copilot 剩余额度（超出时会标红）和 Token 速度（tok/s）。生成过程中显示网关实时采样速度，空闲时显示最近一轮平均速度。状态栏由插件的 `usage_mcp.py` stdio MCP 服务提供，Codex 每秒刷新一次，余额和额度缓存 60 秒。
+- **Codex 插件**：插件提供 `codex_bridge` MCP 服务、`usage_status` 工具、`codex-bridge` 技能和全部媒体工具。桌面端插件列表中会显示 **Codex Bridge**；可以在输入框通过插件选择/提及它，或直接对 Codex 说“显示用量”。工具调用会以 MCP App 形式打开交互式用量面板，包含 DeepSeek 余额、Token Plan 余量、Copilot 用量进度和最近几轮 Token 速度表格，并定时刷新；如果先显示为内联卡片，展开即可进入侧栏标签页。
+- **Codex CLI 状态栏**：写入 `[tui]` 的 `status_line_provider`，底部状态栏直接显示当前模型、DeepSeek 余额、Token Plan 余量、Copilot 剩余额度（超出时会标红）和 Token 速度（tok/s）。生成过程中显示网关实时采样速度，空闲时显示最近一轮平均速度。状态栏由插件内同一个 `codex_bridge` stdio MCP 服务提供，Codex 每秒刷新一次，余额和额度缓存 60 秒。
 - **网页备用面板**：本地用量服务监听 `127.0.0.1:41438`，可直接在浏览器打开 `http://127.0.0.1:41438/dashboard`。
 
 Token 速度由网关侧的 `speed_monitor.py` 回调实时统计：`sync`/`setup` 会把该模块安装到 `~/.config/copilot-chatgpt/speed_monitor.py` 并登记到 LiteLLM `callbacks`。回调不依赖固定事件白名单，而是从所有流式事件中提取增量文本（Responses API 任意 `*.delta` 事件、done 完整快照的缺失补全、Chat Completions 的文本/推理/工具调用增量；排除二进制音频增量），用 tiktoken 估算已输出 Token 数，按最近 3 秒窗口计算实时 tok/s，每秒写入一份包含最近 240 个采样点的滚动序列 `~/.config/copilot-chatgpt/live-speed.json`（权限 600），并每 10 秒把该 10 秒的平均速度写入 `~/.config/copilot-chatgpt/speed-heatmap.json`（仅保留最近 24 小时）。Qt 界面每秒读取这些文件更新平滑曲线和热力图，鼠标移到热力图点上会显示对应时间区间和平均速度；StatusWorker 每 5 秒同步其他额度信息。空闲时曲线回落到 0 并标注“空闲”。没有网关实时数据时，界面会回退到从 `~/.codex/sessions/` 会话记录解析的平均速度。

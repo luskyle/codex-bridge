@@ -21,6 +21,7 @@ import system_proxy
 
 TOKEN_PLAN_ENV = Path.home() / ".config/copilot-chatgpt/token-plan.env"
 MEDIA_CONFIG_FILE = TOKEN_PLAN_ENV.parent / "token-plan-media.json"
+COPILOT_TOKEN_FILE = TOKEN_PLAN_ENV.parent / "github-token/access-token"
 TOKEN_PLAN_KEY_ENV = "API_GPT_TOKEN_PLAN"
 BASE_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com"
 IMAGE_URL = BASE_URL + "/api/v1/services/aigc/multimodal-generation/generation"
@@ -79,6 +80,8 @@ DOCUMENTED_MODELS = {
     "realtime_audio": ["qwen-audio-3.0-realtime-plus"],
     "decision": ["decision-model"],
 }
+COPILOT_IMAGE_MODELS = ["gpt-image-2.5-flare"]
+ALL_IMAGE_MODELS = DOCUMENTED_MODELS["image_generation"] + COPILOT_IMAGE_MODELS
 
 MIME_EXTENSIONS = {
     "image/png": ".png",
@@ -248,7 +251,7 @@ def load_settings() -> dict[str, Any]:
             settings[key] = data[key]
     if isinstance(data.get("tts_voice"), str):
         settings["tts_voice"] = data["tts_voice"].strip()
-    if settings["image_model"] not in DOCUMENTED_MODELS["image_generation"]:
+    if settings["image_model"] not in ALL_IMAGE_MODELS:
         settings["image_model"] = DEFAULT_IMAGE_MODEL
     if settings["video_model"] not in DOCUMENTED_MODELS["video_generation"]:
         settings["video_model"] = DEFAULT_VIDEO_MODEL
@@ -300,7 +303,7 @@ def save_settings(values: dict[str, Any]) -> dict[str, Any]:
         settings["tts_voice"] = DEFAULT_TTS_VOICE
     if not settings["image_model"]:
         settings["image_model"] = DEFAULT_IMAGE_MODEL
-    if settings["image_model"] not in DOCUMENTED_MODELS["image_generation"]:
+    if settings["image_model"] not in ALL_IMAGE_MODELS:
         raise TokenPlanMediaError("默认图像模型不在支持的模型列表中。")
     if not settings["video_model"]:
         settings["video_model"] = DEFAULT_VIDEO_MODEL
@@ -324,7 +327,7 @@ def save_settings(values: dict[str, Any]) -> dict[str, Any]:
         raise TokenPlanMediaError("输出目录不能包含换行。")
     if settings["tts_voice"] and any(c in settings["tts_voice"] for c in "\r\n \t"):
         raise TokenPlanMediaError("音色 ID 不能包含空白或换行。")
-    if settings["image_model"] not in DOCUMENTED_MODELS["image_generation"]:
+    if settings["image_model"] not in ALL_IMAGE_MODELS:
         raise TokenPlanMediaError("默认图像模型不在支持的模型列表中。")
     for key, value in settings.items():
         if isinstance(value, str):
@@ -349,6 +352,48 @@ def _opener(*, follow_redirects: bool = False) -> urllib.request.OpenerDirector:
     if follow_redirects:
         return urllib.request.build_opener()
     return urllib.request.build_opener(_NoRedirect)
+
+
+def _copilot_access_token() -> str:
+    try:
+        value = COPILOT_TOKEN_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        value = ""
+    if not value:
+        raise TokenPlanMediaError(
+            "GitHub Copilot 尚未授权。请先在 Codex Bridge 的“凭据”页登录 GitHub Copilot。"
+        )
+    if any(character in value for character in "\r\n"):
+        raise TokenPlanMediaError("GitHub Copilot 授权令牌格式无效。")
+    return value
+
+
+def _copilot_headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": "Bearer " + token,
+        "content-type": "application/json",
+        "copilot-integration-id": "vscode-chat",
+        "editor-version": "vscode/1.95.0",
+        "editor-plugin-version": "copilot-chat/0.26.7",
+        "user-agent": "GitHubCopilotChat/0.26.7",
+        "openai-intent": "conversation-panel",
+        "x-github-api-version": "2025-04-01",
+        "x-request-id": str(uuid.uuid4()),
+        "x-vscode-user-agent-library-version": "electron-fetch",
+    }
+
+
+def _copilot_api_base(token: str) -> str:
+    """Resolve the Copilot API host for the stored login, falling back to the public host."""
+    try:
+        import litellm.llms.github_copilot.authenticator as authenticator
+        import litellm.llms.github_copilot.github_host as github_host
+        endpoints = github_host.github_host_endpoints(github_host.shared_login_github_host())
+        lookup = authenticator._copilot_api_base_for_token(token, endpoints)
+        return (lookup or os.environ.get("GITHUB_COPILOT_API_BASE")
+                or endpoints.default_copilot_api_base)
+    except Exception:
+        return os.environ.get("GITHUB_COPILOT_API_BASE") or "https://api.githubcopilot.com"
 
 
 def _error_from_body(body: bytes) -> tuple[str, str | None, str | None]:
@@ -425,6 +470,59 @@ def _api_request(
             str(data.get("message")),
             code=str(code) if code else None,
             request_id=str(request_id) if request_id else None,
+        )
+    return data
+
+
+def _copilot_request(
+    method: str,
+    path: str,
+    payload: dict | None = None,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 600,
+) -> dict:
+    token = _copilot_access_token()
+    request_headers = _copilot_headers(token)
+    if headers:
+        request_headers.update(headers)
+    body = None
+    if payload is not None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        request_headers["content-type"] = "application/json"
+    url = _copilot_api_base(token).rstrip("/") + path
+    request = urllib.request.Request(url, data=body, headers=request_headers, method=method)
+    try:
+        with _opener().open(request, timeout=timeout) as response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        try:
+            error_body = error.read(MAX_RESPONSE_BYTES + 1)
+        except OSError:
+            error_body = b""
+        message, code, request_id = _error_from_body(error_body)
+        raise TokenPlanAPIError(
+            message or str(error.reason or "请求失败"),
+            status=error.code,
+            code=code,
+            request_id=request_id,
+        ) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        reason = getattr(error, "reason", error)
+        raise TokenPlanMediaError(f"无法连接 GitHub Copilot：{reason}") from None
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise TokenPlanMediaError("GitHub Copilot 响应过大，已停止读取。")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise TokenPlanMediaError("GitHub Copilot 返回了无法解析的 JSON 响应。") from None
+    if not isinstance(data, dict):
+        raise TokenPlanMediaError("GitHub Copilot 返回了无效的响应结构。")
+    if isinstance(data.get("error"), dict) and data["error"].get("message"):
+        error = data["error"]
+        raise TokenPlanAPIError(
+            str(error.get("message")),
+            code=str(error.get("code") or error.get("type") or "") or None,
         )
     return data
 
@@ -666,6 +764,126 @@ def build_image_payload(
     return payload
 
 
+def _generate_copilot_image(
+    model: str,
+    prompt: str,
+    *,
+    size: str | None = None,
+    n: int | None = None,
+    reference_images: list[str] | None = None,
+    quality: str | None = None,
+    output_format: str | None = None,
+    output_dir: str | None = None,
+) -> dict:
+    directory = output_directory(output_dir)
+    references = list(reference_images or [])
+    if references:
+        if len(references) > 16:
+            raise TokenPlanMediaError("gpt-image 模型最多接受 16 张参考图片。")
+        boundary = "----CodexBridge" + uuid.uuid4().hex
+        parts: list[bytes] = []
+
+        def field(name: str, value: str) -> None:
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+            )
+
+        field("model", model)
+        field("prompt", prompt)
+        if size:
+            field("size", size)
+        if n is not None:
+            field("n", str(n))
+        if quality:
+            field("quality", quality)
+        if output_format:
+            field("output_format", output_format)
+        for index, source in enumerate(references):
+            path = Path(source).expanduser()
+            if not path.is_file():
+                raise TokenPlanMediaError(f"找不到参考图片：{path}")
+            extension = path.suffix.lstrip(".").lower()
+            mime = IMAGE_EXTENSIONS.get(extension) or mimetypes.guess_type(path.name)[0] or "image/png"
+            parts.append(
+                (
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="image[]"; '
+                    f'filename="reference-{index}{path.suffix or ".png"}"\r\nContent-Type: {mime}\r\n\r\n'
+                ).encode()
+                + path.read_bytes()
+                + b"\r\n"
+            )
+        parts.append(f"--{boundary}--\r\n".encode())
+        body = b"".join(parts)
+        request = urllib.request.Request(
+            _copilot_api_base(_copilot_access_token()).rstrip("/") + "/v1/images/edits",
+            data=body,
+            headers={
+                **_copilot_headers(_copilot_access_token()),
+                "content-type": "multipart/form-data; boundary=" + boundary,
+            },
+            method="POST",
+        )
+        try:
+            with _opener().open(request, timeout=600) as response:
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            message, code, request_id = _error_from_body(error.read(MAX_RESPONSE_BYTES + 1))
+            raise TokenPlanAPIError(message or str(error.reason), status=error.code, code=code, request_id=request_id) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise TokenPlanMediaError(f"无法连接 GitHub Copilot：{getattr(error, 'reason', error)}") from None
+        try:
+            response = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise TokenPlanMediaError("GitHub Copilot 返回了无法解析的 JSON 响应。") from None
+    else:
+        payload: dict[str, Any] = {"model": model, "prompt": prompt}
+        if size:
+            payload["size"] = size
+        if n is not None:
+            payload["n"] = n
+        if quality:
+            payload["quality"] = quality
+        if output_format:
+            payload["output_format"] = output_format
+        response = _copilot_request("POST", "/v1/images/generations", payload, timeout=600)
+    data = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(data, list) or not data:
+        raise TokenPlanMediaError("GitHub Copilot 图像响应中没有图片结果。")
+    files = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("b64_json"), str):
+            image_format = (output_format or "png").lower()
+            mime = {
+                "png": "image/png",
+                "jpeg": "image/jpeg",
+                "jpg": "image/jpeg",
+                "webp": "image/webp",
+            }.get(image_format, "image/" + image_format)
+            extension = _safe_extension("." + image_format)
+            try:
+                raw_image = base64.b64decode(item["b64_json"], validate=True)
+            except ValueError:
+                raise TokenPlanMediaError("GitHub Copilot 返回的图片 Base64 数据无效。") from None
+            files.append({
+                "path": str(_write_bytes(directory, "image", extension, raw_image)),
+                "bytes": len(raw_image),
+                "mime_type": mime,
+            })
+        elif isinstance(item.get("url"), str):
+            files.append(_save_remote_asset(item["url"], directory, "image", ".png"))
+    if not files:
+        raise TokenPlanMediaError("GitHub Copilot 图像响应中没有可保存的图片。")
+    return {
+        "ok": True,
+        "model": model,
+        "files": files,
+        "usage": response.get("usage") or {},
+        "request_id": response.get("request_id"),
+    }
+
+
 def generate_image(**options: Any) -> dict:
     settings = load_settings()
     model = str(options.pop("model", None) or settings["image_model"])
@@ -677,6 +895,26 @@ def generate_image(**options: Any) -> dict:
     if watermark is None:
         watermark = settings["image_watermark"]
     directory = output_directory(options.pop("output_dir", None))
+    if model in COPILOT_IMAGE_MODELS:
+        if watermark:
+            raise TokenPlanMediaError("GitHub Copilot 图像模型不支持 watermark 参数。")
+        prompt = str(options.pop("prompt", "")).strip()
+        if not prompt:
+            raise TokenPlanMediaError("图片描述 prompt 不能为空。")
+        quality = options.pop("quality", None)
+        output_format = options.pop("output_format", None)
+        for name in ("negative_prompt", "prompt_extend", "thinking_mode", "seed"):
+            options.pop(name, None)
+        return _generate_copilot_image(
+            model,
+            prompt,
+            size=size,
+            n=n,
+            reference_images=options.pop("reference_images", None),
+            quality=quality,
+            output_format=output_format,
+            output_dir=str(directory),
+        )
     payload = build_image_payload(model=model, size=size, n=n, watermark=watermark, **options)
     response = _api_request("POST", IMAGE_URL, payload, timeout=600)
     output = response.get("output")

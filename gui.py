@@ -1626,7 +1626,11 @@ class MainWindow(QMainWindow):
         image_form.setHorizontalSpacing(10)
         image_form.setVerticalSpacing(8)
         self.media_image_model = QComboBox()
-        self.media_image_model.addItems(media.DOCUMENTED_MODELS["image_generation"])
+        self.media_image_model.setEditable(True)
+        self.media_image_model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        for model_id in media.ALL_IMAGE_MODELS:
+            provider = "GitHub Copilot" if model_id in media.COPILOT_IMAGE_MODELS else "Token Plan"
+            self.media_image_model.addItem(f"{model_id}  ({provider})", model_id)
         self.media_image_size = QLineEdit()
         self.media_image_size.setPlaceholderText("留空由模型决定；例如 1K、2K 或 1024*1024")
         self.media_image_count = QSpinBox()
@@ -1739,7 +1743,11 @@ class MainWindow(QMainWindow):
 
     def _load_media_settings(self) -> None:
         settings = media.load_settings()
-        self.media_image_model.setCurrentText(settings["image_model"])
+        image_index = self.media_image_model.findData(settings["image_model"])
+        if image_index >= 0:
+            self.media_image_model.setCurrentIndex(image_index)
+        else:
+            self.media_image_model.setEditText(settings["image_model"])
         self.media_image_size.setText(settings["image_size"])
         self.media_image_count.setValue(settings["image_count"])
         self.media_image_watermark.setChecked(settings["image_watermark"])
@@ -1762,7 +1770,11 @@ class MainWindow(QMainWindow):
     def _media_form_settings(self) -> dict:
         voice = media.settings_voice_value(self.media_tts_voice.currentData(), self.media_tts_voice.currentText())
         return {
-            "image_model": self.media_image_model.currentText().strip(),
+            "image_model": (
+                self.media_image_model.currentData()
+                if isinstance(self.media_image_model.currentData(), str)
+                else self.media_image_model.currentText().strip()
+            ),
             "image_size": self.media_image_size.text().strip(),
             "image_count": self.media_image_count.value(),
             "image_watermark": self.media_image_watermark.isChecked(),

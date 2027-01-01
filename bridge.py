@@ -58,8 +58,7 @@ DEEPSEEK_KEY_ENV = "API_GPT_DEEPSEEK"
 TOKEN_PLAN_KEY_ENV = "API_GPT_TOKEN_PLAN"
 PORT = 41437
 USAGE_PORT = 41438
-PLUGIN_NAME = "copilot-usage"
-TOKEN_PLAN_MEDIA_PLUGIN = "token-plan-media"
+PLUGIN_NAME = "codex-bridge"
 PLUGIN_MARKETPLACE = "codex-copilot-deepseek"
 PLUGIN_VERSION = "1.0.0"
 TOOL_CALL_REPAIR_MODULE = "tool_call_repair.py"
@@ -1185,7 +1184,7 @@ def ensure_codex_plugin_config(marketplace: Path) -> None:
         plugins = tomlkit.table()
         doc["plugins"] = plugins
         changed = True
-    for name in (PLUGIN_NAME, TOKEN_PLAN_MEDIA_PLUGIN):
+    for name in (PLUGIN_NAME,):
         key = f"{name}@{PLUGIN_MARKETPLACE}"
         plugin_table = plugins.get(key)
         if not isinstance(plugin_table, dict):
@@ -1194,6 +1193,17 @@ def ensure_codex_plugin_config(marketplace: Path) -> None:
             changed = True
         if plugin_table.get("enabled") is not True:
             plugin_table["enabled"] = True
+            changed = True
+    for retired in ("copilot-usage", "token-plan-media"):
+        key = f"{retired}@{PLUGIN_MARKETPLACE}"
+        if key in plugins:
+            del plugins[key]
+            changed = True
+    tui = doc.get("tui")
+    if isinstance(tui, dict):
+        provider = tui.get("status_line_provider")
+        if isinstance(provider, dict) and provider.get("server") in {"copilot_usage", "token_plan_media"}:
+            provider["server"] = "codex_bridge"
             changed = True
     if changed:
         atomic_write(config_path, tomlkit.dumps(doc))
@@ -1441,14 +1451,12 @@ def install_codex_plugin(executable: str) -> Path:
     marketplace = CONFIG / "codex-plugin"
     marketplace.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     shutil.copytree(source, marketplace, dirs_exist_ok=True)
+    for retired in ("copilot-usage", "token-plan-media"):
+        stale_plugin = marketplace / "plugins" / retired
+        if stale_plugin.exists():
+            shutil.rmtree(stale_plugin)
     plugin_servers = (
-        (PLUGIN_NAME, "copilot_usage", "usage_mcp.py", None),
-        (
-            TOKEN_PLAN_MEDIA_PLUGIN,
-            "token_plan_media",
-            "token_plan_media_mcp.py",
-            600,
-        ),
+        (PLUGIN_NAME, "codex_bridge", "codex_bridge_plugin.py", 600),
     )
     cache_root = CODEX / "plugins" / "cache" / PLUGIN_MARKETPLACE
     for plugin, server_name, script_name, timeout in plugin_servers:
@@ -1467,6 +1475,10 @@ def install_codex_plugin(executable: str) -> Path:
         if cache.exists():
             shutil.rmtree(cache)
         shutil.copytree(plugin_dir, cache)
+    for retired in ("copilot-usage", "token-plan-media"):
+        stale_cache = cache_root / retired
+        if stale_cache.exists():
+            shutil.rmtree(stale_cache)
     return marketplace
 
 
@@ -1620,9 +1632,8 @@ def setup() -> None:
     plugin_table = tomlkit.table()
     plugin_table["enabled"] = True
     plugins[f"{PLUGIN_NAME}@{PLUGIN_MARKETPLACE}"] = plugin_table
-    media_plugin_table = tomlkit.table()
-    media_plugin_table["enabled"] = True
-    plugins[f"{TOKEN_PLAN_MEDIA_PLUGIN}@{PLUGIN_MARKETPLACE}"] = media_plugin_table
+    for retired in ("copilot-usage", "token-plan-media"):
+        plugins.pop(f"{retired}@{PLUGIN_MARKETPLACE}", None)
     servers = doc.get("mcp_servers")
     if servers is not None and "copilot_usage" in servers:
         del servers["copilot_usage"]
@@ -1630,7 +1641,7 @@ def setup() -> None:
             del doc["mcp_servers"]
     tui = doc.setdefault("tui", tomlkit.table())
     statusline_provider = tomlkit.inline_table()
-    statusline_provider.update({"server": "copilot_usage", "tool": "usage_status"})
+    statusline_provider.update({"server": "codex_bridge", "tool": "usage_status"})
     tui["status_line_provider"] = statusline_provider
     providers = doc.setdefault("model_providers", tomlkit.table())
     provider = tomlkit.table()

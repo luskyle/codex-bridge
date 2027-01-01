@@ -1,10 +1,10 @@
 {
   "mcpServers": {
-    "token_plan_media": {
+    "codex_bridge": {
       "command": "/Users/luskyle/project/codex-bridge/.venv/bin/python",
       "args": [
         "-u",
-        "/Users/luskyle/project/codex-bridge/token_plan_media_mcp.py"
+        "/Users/luskyle/project/codex-bridge/codex_bridge_plugin.py"
       ],
       "cwd": ".",
       "env_vars": [

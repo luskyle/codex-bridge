@@ -2,22 +2,10 @@
   "name": "codex-copilot-deepseek",
   "plugins": [
     {
-      "name": "copilot-usage",
+      "name": "codex-bridge",
       "source": {
         "source": "local",
-        "path": "./plugins/copilot-usage"
-      },
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_USE"
-      },
-      "category": "Productivity"
-    },
-    {
-      "name": "token-plan-media",
-      "source": {
-        "source": "local",
-        "path": "./plugins/token-plan-media"
+        "path": "./plugins/codex-bridge"
       },
       "policy": {
         "installation": "AVAILABLE",

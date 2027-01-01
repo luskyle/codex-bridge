@@ -116,6 +116,42 @@ class ImagePayloadTests(SettingsIsolatedTests):
         with self.assertRaisesRegex(media.TokenPlanMediaError, "prompt"):
             media.build_image_payload(" ")
 
+    def test_copilot_image_model_is_listed_and_uses_copilot_only_when_selected(self):
+        self.assertIn("gpt-image-2.5-flare", media.ALL_IMAGE_MODELS)
+        self.assertEqual(media.generate_image.__name__, "generate_image")
+        with patch.object(media, "_copilot_request", return_value={"data": [{"b64_json": "cG5n"}]}) as request, \
+             tempfile.TemporaryDirectory() as directory:
+            result = media.generate_image(
+                prompt="一个苹果",
+                model="gpt-image-2.5-flare",
+                size="1024x1024",
+                output_dir=directory,
+            )
+            self.assertEqual(result["model"], "gpt-image-2.5-flare")
+            self.assertEqual(Path(result["files"][0]["path"]).read_bytes(), b"png")
+            self.assertEqual(result["files"][0]["mime_type"], "image/png")
+        request.assert_called_once()
+        self.assertEqual(request.call_args.args[2]["model"], "gpt-image-2.5-flare")
+
+    def test_copilot_image_edit_encodes_reference_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reference = Path(directory) / "ref.png"
+            reference.write_bytes(b"\x89PNG\r\n\x1a\n")
+            opener = FakeOpener(FakeResponse(b'{"data":[{"b64_json":"cG5n"}]}', "application/json"))
+            with patch.object(media, "_copilot_access_token", return_value="ghu-test"), \
+                 patch.object(media, "_copilot_api_base", return_value="https://api.example.test"), \
+                 patch.object(media, "_opener", return_value=opener):
+                result = media.generate_image(
+                    prompt="改成水彩",
+                    model="gpt-image-2.5-flare",
+                    reference_images=[str(reference)],
+                    output_dir=directory,
+                )
+        request = opener.requests[0][0]
+        self.assertEqual(request.full_url, "https://api.example.test/v1/images/edits")
+        self.assertIn(b'name="image[]"', request.data)
+        self.assertTrue(result["ok"])
+
 
 class VideoTests(SettingsIsolatedTests):
     def test_happyhorse_submit_payload_and_task_response(self):

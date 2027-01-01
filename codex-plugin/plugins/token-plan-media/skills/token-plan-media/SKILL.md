@@ -23,7 +23,10 @@ Route the request by capability:
   `wait_seconds` up to 120; if the task is still running, explain that it is still
   running and poll again when appropriate.
 - Speech synthesis: call `token_plan_synthesize_speech`. Defaults are
-  `qwen-audio-3.0-tts-plus`, voice `longanhuan_v3.6`, mp3 and 22050 Hz.
+  taken from the Bridge media settings when the call leaves them unspecified.
+  Built-in defaults are `qwen-audio-3.0-tts-plus`, voice `longanhuan_v3.6`, mp3
+  and 22050 Hz. The user can choose system or custom voice IDs in Bridge or
+  pass `voice` explicitly.
 - Speech recognition: call `token_plan_transcribe_audio` with an absolute local
   path or public URL. Use `format` when the format cannot be inferred.
 - Decision model: call `token_plan_decision` with `state` and a `questions` map.

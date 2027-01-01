@@ -20,6 +20,7 @@ import system_proxy
 
 
 TOKEN_PLAN_ENV = Path.home() / ".config/copilot-chatgpt/token-plan.env"
+MEDIA_CONFIG_FILE = TOKEN_PLAN_ENV.parent / "token-plan-media.json"
 TOKEN_PLAN_KEY_ENV = "API_GPT_TOKEN_PLAN"
 BASE_URL = "https://token-plan.cn-beijing.maas.aliyuncs.com"
 IMAGE_URL = BASE_URL + "/api/v1/services/aigc/multimodal-generation/generation"
@@ -35,6 +36,29 @@ DEFAULT_TTS_MODEL = "qwen-audio-3.0-tts-plus"
 DEFAULT_TTS_VOICE = "longanhuan_v3.6"
 DEFAULT_ASR_MODEL = "qwen-audio-3.0-asr-flash"
 DEFAULT_ASR_FORMAT = "mp3"
+
+VOICE_PRESETS = [
+    ("龙安灵心 · 知心温暖，女声", "longanlingxin"),
+    ("龙安鲁风 · 明亮开朗，男声", "longanlufeng"),
+    ("龙安欢 · 女声（默认，已实测）", "longanhuan_v3.6"),
+]
+
+DEFAULT_MEDIA_SETTINGS = {
+    "image_model": DEFAULT_IMAGE_MODEL,
+    "image_size": "",
+    "image_count": 1,
+    "image_watermark": False,
+    "video_model": DEFAULT_VIDEO_MODEL,
+    "video_resolution": "",
+    "video_ratio": "",
+    "video_duration": 0,
+    "tts_model": DEFAULT_TTS_MODEL,
+    "tts_voice": DEFAULT_TTS_VOICE,
+    "tts_format": "mp3",
+    "tts_sample_rate": 22050,
+    "tts_language": "",
+    "output_dir": "",
+}
 
 DOCUMENTED_MODELS = {
     "image_generation": [
@@ -162,6 +186,21 @@ def classify_model(model_id: str) -> str:
     return "text"
 
 
+def settings_voice_value(current_data: str | None, current_text: str) -> str:
+    """Resolve editable combo-box text to a voice ID or a user-entered custom voice."""
+    data = (current_data or "").strip()
+    text = (current_text or "").strip()
+    for label, voice_id in VOICE_PRESETS:
+        if text == label:
+            return voice_id
+    if not data:
+        return text
+    preset_label = next((label for label, voice_id in VOICE_PRESETS if voice_id == data), "")
+    if not text or text == preset_label or text == data:
+        return data
+    return text
+
+
 def _read_env_value(path: Path, name: str) -> str:
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -192,6 +231,117 @@ def api_key() -> str:
     if any(character in value for character in "\r\n"):
         raise TokenPlanMediaError("Token Plan API Key 包含非法换行。")
     return value
+
+
+def load_settings() -> dict[str, Any]:
+    """Read saved media defaults, filling missing or invalid values with built-in defaults."""
+    data: dict[str, Any] = {}
+    try:
+        raw = json.loads(MEDIA_CONFIG_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            data = raw
+    except (OSError, ValueError):
+        pass
+    settings = dict(DEFAULT_MEDIA_SETTINGS)
+    for key in settings:
+        if key in data and type(data[key]) is type(settings[key]):
+            settings[key] = data[key]
+    if isinstance(data.get("tts_voice"), str):
+        settings["tts_voice"] = data["tts_voice"].strip()
+    if settings["image_model"] not in DOCUMENTED_MODELS["image_generation"]:
+        settings["image_model"] = DEFAULT_IMAGE_MODEL
+    if settings["video_model"] not in DOCUMENTED_MODELS["video_generation"]:
+        settings["video_model"] = DEFAULT_VIDEO_MODEL
+    if settings["tts_model"] != DEFAULT_TTS_MODEL:
+        settings["tts_model"] = DEFAULT_TTS_MODEL
+    if not settings["tts_voice"]:
+        settings["tts_voice"] = DEFAULT_TTS_VOICE
+    if settings["tts_format"] not in TTS_FORMATS:
+        settings["tts_format"] = "mp3"
+    if settings["tts_sample_rate"] not in TTS_SAMPLE_RATES:
+        settings["tts_sample_rate"] = 22050
+    if not isinstance(settings["image_count"], int) or not 1 <= settings["image_count"] <= 6:
+        settings["image_count"] = 1
+    if not isinstance(settings["video_duration"], int) or (
+        settings["video_duration"] != 0 and settings["video_duration"] < 2
+    ):
+        settings["video_duration"] = 0
+    return settings
+
+
+def save_settings(values: dict[str, Any]) -> dict[str, Any]:
+    """Validate and persist media defaults; blank optional values mean 'let the model decide'."""
+    settings = load_settings()
+    for key in settings:
+        if key not in values:
+            continue
+        value = values[key]
+        expected = type(settings[key])
+        if key in ("image_size", "video_resolution", "video_ratio", "output_dir", "tts_language"):
+            if value is not None and not isinstance(value, str):
+                raise TokenPlanMediaError(f"{key} 必须是文本。")
+            settings[key] = (value or "").strip()
+        elif key in ("image_model", "video_model", "tts_model", "tts_voice", "tts_format"):
+            if value is not None and not isinstance(value, str):
+                raise TokenPlanMediaError(f"{key} 必须是文本。")
+            settings[key] = (value or "").strip()
+        elif (
+            expected is bool
+            and isinstance(value, bool)
+        ) or (
+            expected is not bool
+            and isinstance(value, expected)
+            and not isinstance(value, bool)
+        ):
+            settings[key] = value
+        else:
+            raise TokenPlanMediaError(f"{key} 的类型无效。")
+    if not settings["tts_voice"]:
+        settings["tts_voice"] = DEFAULT_TTS_VOICE
+    if not settings["image_model"]:
+        settings["image_model"] = DEFAULT_IMAGE_MODEL
+    if settings["image_model"] not in DOCUMENTED_MODELS["image_generation"]:
+        raise TokenPlanMediaError("默认图像模型不在支持的模型列表中。")
+    if not settings["video_model"]:
+        settings["video_model"] = DEFAULT_VIDEO_MODEL
+    if settings["video_model"] not in DOCUMENTED_MODELS["video_generation"]:
+        raise TokenPlanMediaError("默认视频模型不在支持的模型列表中。")
+    if not settings["tts_model"]:
+        settings["tts_model"] = DEFAULT_TTS_MODEL
+    if settings["tts_model"] != DEFAULT_TTS_MODEL:
+        raise TokenPlanMediaError("当前仅支持 qwen-audio-3.0-tts-plus 语音合成模型。")
+    if settings["tts_format"] not in TTS_FORMATS:
+        raise TokenPlanMediaError("语音格式必须是 mp3、pcm、wav 或 opus。")
+    if settings["tts_format"] == "opus" and settings["tts_sample_rate"] not in OPUS_SAMPLE_RATES:
+        raise TokenPlanMediaError("opus 仅支持 8000、12000、16000、24000 或 48000 Hz。")
+    if settings["tts_sample_rate"] not in TTS_SAMPLE_RATES:
+        raise TokenPlanMediaError("语音采样率不受支持。")
+    if not 1 <= settings["image_count"] <= 6:
+        raise TokenPlanMediaError("图像数量必须在 1 到 6 之间。")
+    if settings["video_duration"] not in (0,) and settings["video_duration"] < 2:
+        raise TokenPlanMediaError("视频时长必须是 0（由模型决定）或至少 2 秒。")
+    if settings["output_dir"] and any(c in settings["output_dir"] for c in "\r\n"):
+        raise TokenPlanMediaError("输出目录不能包含换行。")
+    if settings["tts_voice"] and any(c in settings["tts_voice"] for c in "\r\n \t"):
+        raise TokenPlanMediaError("音色 ID 不能包含空白或换行。")
+    if settings["image_model"] not in DOCUMENTED_MODELS["image_generation"]:
+        raise TokenPlanMediaError("默认图像模型不在支持的模型列表中。")
+    for key, value in settings.items():
+        if isinstance(value, str):
+            value = value.strip()
+            if any(c in value for c in "\r\n"):
+                raise TokenPlanMediaError(f"{key} 不能包含换行。")
+            settings[key] = value
+    directory = MEDIA_CONFIG_FILE.parent
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = MEDIA_CONFIG_FILE.with_name(MEDIA_CONFIG_FILE.name + ".part")
+    try:
+        temporary.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, MEDIA_CONFIG_FILE)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return settings
 
 
 def _opener(*, follow_redirects: bool = False) -> urllib.request.OpenerDirector:
@@ -280,7 +430,7 @@ def _api_request(
 
 
 def output_directory(value: str | None = None) -> Path:
-    configured = value or os.environ.get("TOKEN_PLAN_MEDIA_DIR") or ""
+    configured = value or os.environ.get("TOKEN_PLAN_MEDIA_DIR") or load_settings().get("output_dir") or ""
     directory = (
         Path(configured).expanduser()
         if configured
@@ -517,9 +667,17 @@ def build_image_payload(
 
 
 def generate_image(**options: Any) -> dict:
-    model = str(options.pop("model", None) or DEFAULT_IMAGE_MODEL)
+    settings = load_settings()
+    model = str(options.pop("model", None) or settings["image_model"])
+    size = options.pop("size", None) or settings["image_size"] or None
+    n = options.pop("n", None)
+    if n is None:
+        n = settings["image_count"]
+    watermark = options.pop("watermark", None)
+    if watermark is None:
+        watermark = settings["image_watermark"]
     directory = output_directory(options.pop("output_dir", None))
-    payload = build_image_payload(model=model, **options)
+    payload = build_image_payload(model=model, size=size, n=n, watermark=watermark, **options)
     response = _api_request("POST", IMAGE_URL, payload, timeout=600)
     output = response.get("output")
     if not isinstance(output, dict):
@@ -635,8 +793,16 @@ def build_video_payload(
 
 
 def submit_video(**options: Any) -> dict:
-    model = str(options.pop("model", None) or DEFAULT_VIDEO_MODEL)
-    payload = build_video_payload(model=model, **options)
+    settings = load_settings()
+    model = str(options.pop("model", None) or settings["video_model"])
+    resolution = options.pop("resolution", None) or settings["video_resolution"] or None
+    ratio = options.pop("ratio", None) or settings["video_ratio"] or None
+    duration = options.pop("duration", None)
+    if duration is None and settings["video_duration"]:
+        duration = settings["video_duration"]
+    payload = build_video_payload(
+        model=model, resolution=resolution, ratio=ratio, duration=duration, **options
+    )
     response = _api_request(
         "POST",
         VIDEO_URL,
@@ -669,6 +835,8 @@ def get_video_task(
     download: bool = True,
     output_dir: str | None = None,
 ) -> dict:
+    if output_dir is None:
+        output_dir = load_settings().get("output_dir") or None
     task_id = task_id.strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):
         raise TokenPlanMediaError("task_id 格式无效。")
@@ -769,13 +937,20 @@ def build_speech_payload(
 def synthesize_speech(
     text: str,
     *,
-    model: str = DEFAULT_TTS_MODEL,
-    voice: str = DEFAULT_TTS_VOICE,
-    format: str = "mp3",
-    sample_rate: int = 22050,
+    model: str | None = None,
+    voice: str | None = None,
+    format: str | None = None,
+    sample_rate: int | None = None,
     language_hints: list[str] | None = None,
     output_dir: str | None = None,
 ) -> dict:
+    settings = load_settings()
+    model = model or settings["tts_model"]
+    voice = voice or settings["tts_voice"]
+    format = format or settings["tts_format"]
+    sample_rate = sample_rate if sample_rate is not None else settings["tts_sample_rate"]
+    if language_hints is None and settings["tts_language"]:
+        language_hints = [settings["tts_language"]]
     payload = build_speech_payload(
         text,
         model=model,

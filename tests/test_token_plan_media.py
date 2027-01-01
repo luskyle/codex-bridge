@@ -11,6 +11,19 @@ import token_plan_media as media
 import token_plan_media_mcp as media_mcp
 
 
+class SettingsIsolatedTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        patcher = patch.object(
+            media,
+            "MEDIA_CONFIG_FILE",
+            Path(directory.name) / "token-plan-media.json",
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
 class FakeResponse:
     def __init__(self, data: bytes, content_type: str = "image/png"):
         self.data = data
@@ -46,7 +59,7 @@ class FakeOpener:
         return self.response
 
 
-class ImagePayloadTests(unittest.TestCase):
+class ImagePayloadTests(SettingsIsolatedTests):
     def test_qwen_image_default_and_text_to_image_payload(self):
         payload = media.build_image_payload("一只戴帽子的猫")
         self.assertEqual(payload["model"], "qwen-image-3.0-pro")
@@ -104,7 +117,7 @@ class ImagePayloadTests(unittest.TestCase):
             media.build_image_payload(" ")
 
 
-class VideoTests(unittest.TestCase):
+class VideoTests(SettingsIsolatedTests):
     def test_happyhorse_submit_payload_and_task_response(self):
         with patch.object(
             media,
@@ -205,7 +218,7 @@ class VideoTests(unittest.TestCase):
         self.assertIn("prompt rejected", failed["error"])
 
 
-class SpeechTests(unittest.TestCase):
+class SpeechTests(SettingsIsolatedTests):
     def test_tts_payload_validation_and_synthesis(self):
         payload = media.build_speech_payload("你好", language_hints=["zh"])
         self.assertEqual(payload, {
@@ -239,6 +252,34 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(result["voice"], "longanhuan_v3.6")
         self.assertEqual(result["files"][0]["path"], str(Path(directory) / "speech.mp3"))
         self.assertEqual(result["usage"], {"characters": 2})
+
+    def test_saved_voice_and_tts_defaults_are_used_unless_call_overrides(self):
+        media.save_settings({
+            "tts_voice": "longanlufeng",
+            "tts_format": "wav",
+            "tts_sample_rate": 24000,
+            "tts_language": "zh",
+        })
+        with patch.object(media, "_api_request", return_value={"output": {"audio": {"url": "https://example.com/a.wav"}}}) as api:
+            with tempfile.TemporaryDirectory() as directory, patch.object(
+                media, "_save_remote_asset", return_value={"path": str(Path(directory) / "a.wav")}
+            ):
+                result = media.synthesize_speech("你好", output_dir=directory)
+        payload = api.call_args.args[2]
+        self.assertEqual(payload["input"]["voice"], "longanlufeng")
+        self.assertEqual(payload["input"]["format"], "wav")
+        self.assertEqual(payload["input"]["sample_rate"], 24000)
+        self.assertEqual(payload["input"]["language_hints"], ["zh"])
+        self.assertEqual(result["voice"], "longanlufeng")
+
+        with patch.object(media, "_api_request", return_value={"output": {"audio": {"url": "https://example.com/a.mp3"}}}) as api:
+            with tempfile.TemporaryDirectory() as directory, patch.object(
+                media, "_save_remote_asset", return_value={"path": str(Path(directory) / "a.mp3")}
+            ):
+                media.synthesize_speech("你好", voice="longanlingxin", format="mp3", output_dir=directory)
+        payload = api.call_args.args[2]
+        self.assertEqual(payload["input"]["voice"], "longanlingxin")
+        self.assertEqual(payload["input"]["format"], "mp3")
 
     def test_asr_encodes_local_audio_and_parses_text(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -279,7 +320,7 @@ class SpeechTests(unittest.TestCase):
             media.build_asr_payload("https://example.com/audio-without-extension")
 
 
-class FilesAndErrorsTests(unittest.TestCase):
+class FilesAndErrorsTests(SettingsIsolatedTests):
     def test_remote_asset_is_downloaded_atomically_with_safe_name(self):
         opener = FakeOpener(FakeResponse(b"video-bytes", "video/mp4"))
         with tempfile.TemporaryDirectory() as directory, patch.object(media, "_opener", return_value=opener):
@@ -352,8 +393,83 @@ class FilesAndErrorsTests(unittest.TestCase):
             with self.subTest(model=model_id):
                 self.assertEqual(media.classify_model(model_id), group)
 
+    def test_media_settings_round_trip_validation_and_defaults(self):
+        self.assertEqual(media.load_settings(), media.DEFAULT_MEDIA_SETTINGS)
+        saved = media.save_settings({
+            "image_model": "wan2.7-image-pro",
+            "image_size": "2K",
+            "image_count": 2,
+            "image_watermark": True,
+            "video_model": "wan3.0-video",
+            "video_resolution": "720P",
+            "video_ratio": "16:9",
+            "video_duration": 5,
+            "tts_voice": "longanlufeng",
+            "tts_format": "wav",
+            "tts_sample_rate": 24000,
+            "tts_language": "zh",
+            "output_dir": "/tmp/media-test",
+        })
+        self.assertEqual(media.load_settings(), saved)
+        self.assertEqual(media.MEDIA_CONFIG_FILE.stat().st_mode & 0o777, 0o600)
+        with self.assertRaisesRegex(media.TokenPlanMediaError, "格式"):
+            media.save_settings({"tts_format": "aiff"})
+        with self.assertRaisesRegex(media.TokenPlanMediaError, "模型"):
+            media.save_settings({"image_model": "not-a-model"})
+        with self.assertRaisesRegex(media.TokenPlanMediaError, "数量"):
+            media.save_settings({"image_count": 7})
+        self.assertEqual(media.load_settings()["tts_voice"], "longanlufeng")
 
-class McpTests(unittest.TestCase):
+    def test_explicit_output_dir_environment_overrides_saved_output_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings_dir = root / "from-settings"
+            environment_dir = root / "from-env"
+            media.save_settings({"output_dir": str(settings_dir)})
+            with patch.dict("os.environ", {"TOKEN_PLAN_MEDIA_DIR": str(environment_dir)}):
+                self.assertEqual(media.output_directory(), environment_dir.resolve())
+            with patch.dict("os.environ", {"TOKEN_PLAN_MEDIA_DIR": ""}):
+                self.assertEqual(media.output_directory(), settings_dir.resolve())
+
+    def test_image_and_video_tools_prefer_explicit_arguments_over_saved_settings(self):
+        media.save_settings({
+            "image_model": "wan2.7-image",
+            "image_size": "2K",
+            "image_count": 2,
+            "image_watermark": True,
+            "video_model": "wan3.0-video",
+            "video_resolution": "720P",
+            "video_ratio": "9:16",
+            "video_duration": 6,
+        })
+        with patch.object(media, "_api_request", return_value={"output": {"choices": [{"message": {"content": [{"image": "data:image/png;base64,cG5n"}]}}]}}), \
+             tempfile.TemporaryDirectory() as directory:
+            result = media.generate_image(prompt="猫", output_dir=directory)
+            self.assertEqual(result["model"], "wan2.7-image")
+        self.assertEqual(media.build_image_payload(
+            "猫", model=media.load_settings()["image_model"],
+            size=media.load_settings()["image_size"],
+            n=media.load_settings()["image_count"],
+            watermark=media.load_settings()["image_watermark"],
+        )["parameters"], {"size": "2K", "n": 2, "watermark": True})
+
+        saved = media.load_settings()
+        payload = media.build_video_payload(
+            prompt="猫", model=saved["video_model"],
+            resolution=saved["video_resolution"], ratio=saved["video_ratio"],
+            duration=saved["video_duration"],
+        )
+        self.assertEqual(payload["parameters"], {
+            "resolution": "720P", "ratio": "9:16", "duration": 6,
+        })
+
+    def test_voice_combo_value_distinguishes_presets_and_custom_ids(self):
+        self.assertEqual(media.settings_voice_value("longanlufeng", "龙安鲁风 · 明亮开朗，男声"), "longanlufeng")
+        self.assertEqual(media.settings_voice_value(None, "my-custom-voice"), "my-custom-voice")
+        self.assertEqual(media.settings_voice_value("longanlufeng", "my-custom-voice"), "my-custom-voice")
+
+
+class McpTests(SettingsIsolatedTests):
     def test_tool_manifest_exposes_media_capabilities(self):
         response = media_mcp.respond("tools/list", {})
         names = {tool["name"] for tool in response["tools"]}

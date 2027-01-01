@@ -6,9 +6,27 @@ from unittest.mock import patch
 
 import bridge
 import gui
+import token_plan_media as media
 
 
 class GuiHelperTests(unittest.TestCase):
+    def test_media_settings_controls_are_exposed(self):
+        self.assertTrue(hasattr(gui.MainWindow, "_build_media_page"))
+        for name in (
+            "media_image_model",
+            "media_image_size",
+            "media_image_count",
+            "media_video_model",
+            "media_video_resolution",
+            "media_video_ratio",
+            "media_video_duration",
+            "media_tts_voice",
+            "media_tts_format",
+            "media_tts_sample_rate",
+            "media_output_dir",
+        ):
+            self.assertIn(name, gui.MainWindow._build_media_page.__code__.co_names)
+
     def test_bridge_python_uses_explicit_override(self):
         with patch.dict(os.environ, {"CODEX_BRIDGE_PYTHON": "/custom/python"}), \
              patch.object(gui, "_python_has_modules", return_value=True) as check:

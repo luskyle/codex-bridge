@@ -34,6 +34,7 @@ except ImportError:  # pragma: no cover - QtSvg ships with PySide6
     QSvgRenderer = None
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -50,6 +51,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QStackedWidget,
     QToolTip,
     QVBoxLayout,
@@ -58,6 +60,7 @@ from PySide6.QtWidgets import (
 
 import bridge
 import system_proxy
+import token_plan_media as media
 import usage
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -130,6 +133,11 @@ NAV_ICON_PATHS = {
         '<path d="M12 3.5 20 7.5 12 11.5 4 7.5 12 3.5Z"/>'
         '<path d="M4 12l8 4 8-4"/>'
         '<path d="M4 16.5l8 4 8-4"/>'
+    ),
+    "media": (
+        '<rect x="3.5" y="4.5" width="17" height="14" rx="2.5"/>'
+        '<circle cx="8.5" cy="9.5" r="1.6"/>'
+        '<path d="M4.5 16.5 9.5 12l4 3 3-2.5 3 3"/>'
     ),
     "credentials": (
         '<circle cx="8.5" cy="12" r="4"/>'
@@ -1318,6 +1326,7 @@ class MainWindow(QMainWindow):
 
         self.stack.addWidget(self._build_overview_page())
         self.stack.addWidget(self._build_models_page())
+        self.stack.addWidget(self._build_media_page())
         self.stack.addWidget(self._build_credentials_page())
         self.stack.addWidget(self._build_service_page())
         self.stack.addWidget(self._build_logs_page())
@@ -1371,6 +1380,7 @@ class MainWindow(QMainWindow):
         pages = (
             ("overview", "概览"),
             ("models", "模型"),
+            ("media", "媒体"),
             ("credentials", "凭据"),
             ("service", "服务"),
             ("logs", "日志"),
@@ -1600,6 +1610,218 @@ class MainWindow(QMainWindow):
         layout.addWidget(hint)
         return page
 
+    def _build_media_page(self) -> QWidget:
+        page, layout = self._page(
+            "媒体配置",
+            "配置 Codex 调用 Token Plan 图像、视频和语音合成模型时的默认参数；工具显式传入的参数优先。",
+        )
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(16)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+
+        image_panel = Panel("图像生成", "适用于 Codex 的 token_plan_generate_image 工具。")
+        image_form = QGridLayout()
+        image_form.setHorizontalSpacing(10)
+        image_form.setVerticalSpacing(8)
+        self.media_image_model = QComboBox()
+        self.media_image_model.addItems(media.DOCUMENTED_MODELS["image_generation"])
+        self.media_image_size = QLineEdit()
+        self.media_image_size.setPlaceholderText("留空由模型决定；例如 1K、2K 或 1024*1024")
+        self.media_image_count = QSpinBox()
+        self.media_image_count.setRange(1, 6)
+        self.media_image_watermark = QCheckBox("添加可见水印")
+        for row, (label, widget) in enumerate((
+            ("默认模型", self.media_image_model),
+            ("默认尺寸", self.media_image_size),
+            ("默认数量", self.media_image_count),
+            ("水印", self.media_image_watermark),
+        )):
+            image_form.addWidget(QLabel(label), row, 0)
+            image_form.addWidget(widget, row, 1)
+        image_panel.body.addLayout(image_form)
+        grid.addWidget(image_panel, 0, 0)
+
+        video_panel = Panel("视频生成", "适用于 Codex 的 token_plan_submit_video 工具。")
+        video_form = QGridLayout()
+        video_form.setHorizontalSpacing(10)
+        video_form.setVerticalSpacing(8)
+        self.media_video_model = QComboBox()
+        self.media_video_model.addItems(media.DOCUMENTED_MODELS["video_generation"])
+        self.media_video_resolution = QComboBox()
+        self.media_video_resolution.addItems(["", "480P", "720P", "1080P"])
+        self.media_video_ratio = QComboBox()
+        self.media_video_ratio.addItems(["", "adaptive", "16:9", "9:16", "1:1", "4:3", "3:4"])
+        self.media_video_duration = QSpinBox()
+        self.media_video_duration.setRange(0, 45)
+        self.media_video_duration.setSpecialValueText("不指定（API 默认）")
+        for row, (label, widget) in enumerate((
+            ("默认模型", self.media_video_model),
+            ("分辨率", self.media_video_resolution),
+            ("宽高比", self.media_video_ratio),
+            ("默认时长（秒）", self.media_video_duration),
+        )):
+            video_form.addWidget(QLabel(label), row, 0)
+            video_form.addWidget(widget, row, 1)
+        video_panel.body.addLayout(video_form)
+        grid.addWidget(video_panel, 0, 1)
+        layout.addLayout(grid)
+
+        tts_panel = Panel("语音合成", "适用于 Codex 的 token_plan_synthesize_speech 工具。")
+        tts_form = QGridLayout()
+        tts_form.setHorizontalSpacing(10)
+        tts_form.setVerticalSpacing(8)
+        self.media_tts_model = QComboBox()
+        self.media_tts_model.addItems([media.DEFAULT_TTS_MODEL])
+        self.media_tts_model.setEnabled(False)
+        self.media_tts_voice = QComboBox()
+        self.media_tts_voice.setEditable(True)
+        self.media_tts_voice.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        for label, voice_id in media.VOICE_PRESETS:
+            self.media_tts_voice.addItem(label, voice_id)
+        self.media_tts_format = QComboBox()
+        self.media_tts_format.addItems(["mp3", "pcm", "wav", "opus"])
+        self.media_tts_sample_rate = QComboBox()
+        self.media_tts_sample_rate.addItems([str(rate) for rate in sorted(media.TTS_SAMPLE_RATES)])
+        self.media_tts_language = QComboBox()
+        self.media_tts_language.addItems(["", "zh", "en", "ja", "ko"])
+        for row, (label, widget) in enumerate((
+            ("默认模型", self.media_tts_model),
+            ("默认音色", self.media_tts_voice),
+            ("音频格式", self.media_tts_format),
+            ("采样率（Hz）", self.media_tts_sample_rate),
+            ("语言提示", self.media_tts_language),
+        )):
+            tts_form.addWidget(QLabel(label), row, 0)
+            tts_form.addWidget(widget, row, 1)
+        tts_panel.body.addLayout(tts_form)
+        voice_hint = QLabel(
+            "可从官方系统音色中选择，也可以直接输入自定义音色 ID。"
+            "音色必须与 qwen-audio-3.0-tts-plus 匹配，不能混用其他模型版本的音色。"
+        )
+        voice_hint.setObjectName("hint")
+        voice_hint.setWordWrap(True)
+        tts_panel.body.addWidget(voice_hint)
+        layout.addWidget(tts_panel)
+
+        output_panel = Panel("输出位置与保存", "媒体文件默认保存位置；留空使用默认目录。")
+        output_row = QHBoxLayout()
+        output_row.setSpacing(10)
+        self.media_output_dir = QLineEdit()
+        self.media_output_dir.setPlaceholderText(
+            str(Path.home() / "Documents/Codex-Bridge/token-plan-media")
+        )
+        output_row.addWidget(self.media_output_dir, 1)
+        self.media_choose_dir_btn = QPushButton("选择目录…")
+        output_row.addWidget(self.media_choose_dir_btn)
+        output_panel.body.addLayout(output_row)
+        action_row = QHBoxLayout()
+        action_row.setSpacing(10)
+        self.media_save_btn = QPushButton("保存媒体配置")
+        self.media_save_btn.setObjectName("primary")
+        action_row.addWidget(self.media_save_btn)
+        self.media_reset_btn = QPushButton("恢复默认")
+        action_row.addWidget(self.media_reset_btn)
+        action_row.addStretch(1)
+        output_panel.body.addLayout(action_row)
+        save_hint = QLabel(
+            "保存后立即对新的 Codex 工具调用生效，无需重启网关。"
+            "设置保存在仅当前用户可读的 ~/.config/copilot-chatgpt/token-plan-media.json。"
+        )
+        save_hint.setObjectName("hint")
+        save_hint.setWordWrap(True)
+        output_panel.body.addWidget(save_hint)
+        layout.addWidget(output_panel)
+        layout.addStretch(1)
+        self._load_media_settings()
+        return page
+
+    def _load_media_settings(self) -> None:
+        settings = media.load_settings()
+        self.media_image_model.setCurrentText(settings["image_model"])
+        self.media_image_size.setText(settings["image_size"])
+        self.media_image_count.setValue(settings["image_count"])
+        self.media_image_watermark.setChecked(settings["image_watermark"])
+        self.media_video_model.setCurrentText(settings["video_model"])
+        self.media_video_resolution.setCurrentText(settings["video_resolution"])
+        self.media_video_ratio.setCurrentText(settings["video_ratio"])
+        self.media_video_duration.setValue(settings["video_duration"])
+        self.media_tts_model.setCurrentText(settings["tts_model"])
+        self.media_tts_format.setCurrentText(settings["tts_format"])
+        self.media_tts_sample_rate.setCurrentText(str(settings["tts_sample_rate"]))
+        self.media_tts_language.setCurrentText(settings["tts_language"])
+        self.media_output_dir.setText(settings["output_dir"])
+        voice = settings["tts_voice"]
+        matched = self.media_tts_voice.findData(voice)
+        if matched >= 0:
+            self.media_tts_voice.setCurrentIndex(matched)
+        else:
+            self.media_tts_voice.setEditText(voice)
+
+    def _media_form_settings(self) -> dict:
+        voice = media.settings_voice_value(self.media_tts_voice.currentData(), self.media_tts_voice.currentText())
+        return {
+            "image_model": self.media_image_model.currentText().strip(),
+            "image_size": self.media_image_size.text().strip(),
+            "image_count": self.media_image_count.value(),
+            "image_watermark": self.media_image_watermark.isChecked(),
+            "video_model": self.media_video_model.currentText().strip(),
+            "video_resolution": self.media_video_resolution.currentText().strip(),
+            "video_ratio": self.media_video_ratio.currentText().strip(),
+            "video_duration": self.media_video_duration.value(),
+            "tts_model": self.media_tts_model.currentText().strip(),
+            "tts_voice": voice,
+            "tts_format": self.media_tts_format.currentText().strip(),
+            "tts_sample_rate": int(self.media_tts_sample_rate.currentText()),
+            "tts_language": self.media_tts_language.currentText().strip(),
+            "output_dir": self.media_output_dir.text().strip(),
+        }
+
+    def _sync_video_duration_range(self) -> None:
+        model = self.media_video_model.currentText().strip()
+        if model == "happywan":
+            maximum = 45
+        elif model == "wan3.0-video":
+            maximum = 30
+        elif model.startswith("happyhorse"):
+            maximum = 15
+        else:
+            maximum = 45
+        self.media_video_duration.setMaximum(maximum)
+
+    def choose_media_output_dir(self) -> None:
+        start = Path(self.media_output_dir.text().strip() or str(media.output_directory())).expanduser()
+        if not start.is_dir():
+            start = start.parent if start.parent.exists() else Path.home()
+        path = QFileDialog.getExistingDirectory(self, "选择媒体输出目录", str(start))
+        if path:
+            self.media_output_dir.setText(path)
+
+    def save_media_settings(self) -> None:
+        if self.busy:
+            return
+        try:
+            media.save_settings(self._media_form_settings())
+        except (OSError, media.TokenPlanMediaError) as error:
+            QMessageBox.warning(self, "保存失败", f"无法保存媒体配置：{error}")
+            return
+        self._load_media_settings()
+        self.append_log("媒体配置已保存，新的 Codex 工具调用将使用这些默认值。")
+        self.show_toast("媒体配置已保存", 3000)
+
+    def reset_media_settings(self) -> None:
+        if self.busy:
+            return
+        try:
+            media.save_settings(media.DEFAULT_MEDIA_SETTINGS)
+        except (OSError, media.TokenPlanMediaError) as error:
+            QMessageBox.warning(self, "重置失败", f"无法重置媒体配置：{error}")
+            return
+        self._load_media_settings()
+        self.append_log("媒体配置已恢复默认值。")
+        self.show_toast("媒体配置已恢复默认", 3000)
+
     def _build_credentials_page(self) -> QWidget:
         page, layout = self._page(
             "凭据", "管理 GitHub Copilot 授权、各平台 API Key 以及用于多台电脑迁移的本地 Key 文件。"
@@ -1815,6 +2037,10 @@ class MainWindow(QMainWindow):
         self.save_key_btn.clicked.connect(self.save_key)
         self.save_token_plan_key_btn.clicked.connect(self.save_token_plan_key)
         self.save_aliyun_key_btn.clicked.connect(self.save_aliyun_credentials)
+        self.media_save_btn.clicked.connect(self.save_media_settings)
+        self.media_reset_btn.clicked.connect(self.reset_media_settings)
+        self.media_choose_dir_btn.clicked.connect(self.choose_media_output_dir)
+        self.media_video_model.currentIndexChanged.connect(self._sync_video_duration_range)
         self.browse_portable_btn.clicked.connect(self.choose_portable_file)
         self.import_portable_btn.clicked.connect(self.import_portable_config)
         self.export_portable_btn.clicked.connect(self.export_portable_config)
@@ -1828,6 +2054,7 @@ class MainWindow(QMainWindow):
         self.model_provider_filter.currentIndexChanged.connect(self._on_model_provider_changed)
         self.model_family_filter.currentIndexChanged.connect(self._refresh_model_filter)
         self.model_list.currentItemChanged.connect(self._on_model_item_changed)
+        self._sync_video_duration_range()
 
     def _switch_page(self, index: int) -> None:
         if not 0 <= index < self.stack.count():
@@ -2291,6 +2518,9 @@ class MainWindow(QMainWindow):
         self.save_key_btn.setEnabled(not self.busy)
         self.save_token_plan_key_btn.setEnabled(not self.busy)
         self.save_aliyun_key_btn.setEnabled(not self.busy)
+        self.media_save_btn.setEnabled(not self.busy)
+        self.media_reset_btn.setEnabled(not self.busy)
+        self.media_choose_dir_btn.setEnabled(not self.busy)
         self.browse_portable_btn.setEnabled(not self.busy)
         self.import_portable_btn.setEnabled(not self.busy)
         self.export_portable_btn.setEnabled(not self.busy)

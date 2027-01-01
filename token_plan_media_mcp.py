@@ -42,17 +42,17 @@ TOOL_DEFINITIONS = [
                 },
                 "model": {
                     "type": "string",
-                    "description": "Image model ID. Default: qwen-image-3.0-pro. Wanxiang: wan2.7-image / wan2.7-image-pro.",
+                    "description": "Image model ID. Default: the model configured in Codex Bridge (built-in default qwen-image-3.0-pro). Wanxiang: wan2.7-image / wan2.7-image-pro.",
                 },
                 "size": {
                     "type": "string",
-                    "description": "Output size. Qwen: e.g. 1024*1024. Wanxiang: 1K / 2K / 4K.",
+                    "description": "Output size. Default: the size configured in Codex Bridge, or model auto-selection if blank. Qwen: e.g. 1024*1024. Wanxiang: 1K / 2K / 4K.",
                 },
                 "n": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 6,
-                    "description": "Number of images. Cost scales with the generated count.",
+                    "description": "Number of images. Default: the count configured in Codex Bridge. Cost scales with the generated count.",
                 },
                 "reference_images": {
                     "type": "array",
@@ -71,7 +71,7 @@ TOOL_DEFINITIONS = [
                     "type": "boolean",
                     "description": "Wanxiang only: enable or disable the slower thinking mode.",
                 },
-                "watermark": {"type": "boolean", "description": "Whether to add a visible watermark."},
+                "watermark": {"type": "boolean", "description": "Whether to add a visible watermark. Default: the setting configured in Codex Bridge."},
                 "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
                 "output_dir": {
                     "type": "string",
@@ -99,7 +99,7 @@ TOOL_DEFINITIONS = [
                 "prompt": {"type": "string", "description": "Video description. Required for pure text-to-video."},
                 "model": {
                     "type": "string",
-                    "description": "Video model ID. Default: happywan. Others include wan3.0-video, happyhorse-1.1-t2v, happyhorse-1.1-i2v and happyhorse-1.1-r2v. Prefer IDs listed by token_plan_media_models for this account.",
+                    "description": "Video model ID. Default: the model configured in Codex Bridge (built-in default happywan). Others include wan3.0-video, happyhorse-1.1-t2v, happyhorse-1.1-i2v and happyhorse-1.1-r2v. Prefer IDs listed by token_plan_media_models for this account.",
                 },
                 "media": {
                     "type": "array",
@@ -120,9 +120,9 @@ TOOL_DEFINITIONS = [
                         "additionalProperties": False,
                     },
                 },
-                "resolution": {"type": "string", "description": "Resolution tier, usually 480P, 720P or 1080P; model-specific limits apply."},
-                "ratio": {"type": "string", "description": "Aspect ratio such as 16:9, 9:16, 1:1 or adaptive; model-specific values apply."},
-                "duration": {"type": "integer", "description": "Duration in seconds. Use -1 for smart duration where supported."},
+                "resolution": {"type": "string", "description": "Resolution tier, usually 480P, 720P or 1080P; model-specific limits apply. Default: the setting configured in Codex Bridge."},
+                "ratio": {"type": "string", "description": "Aspect ratio such as 16:9, 9:16, 1:1 or adaptive; model-specific values apply. Default: the setting configured in Codex Bridge."},
+                "duration": {"type": "integer", "description": "Duration in seconds. Use -1 for smart duration where supported. Default: the setting configured in Codex Bridge."},
                 "audio": {"type": "boolean", "description": "Whether the output video should include audio."},
                 "watermark": {"type": "boolean", "description": "Whether to add a visible watermark."},
                 "seed": {"type": "integer"},
@@ -159,7 +159,7 @@ TOOL_DEFINITIONS = [
                 "download": {"type": "boolean", "description": "Download and save the video on success. Default true."},
                 "output_dir": {
                     "type": "string",
-                    "description": "Optional output folder. Defaults to ~/Documents/Codex-Bridge/token-plan-media.",
+                    "description": "Optional output folder. Defaults to the output folder configured in Codex Bridge, or ~/Documents/Codex-Bridge/token-plan-media.",
                 },
             },
             "required": ["task_id"],
@@ -179,9 +179,12 @@ TOOL_DEFINITIONS = [
             "properties": {
                 "text": {"type": "string", "description": "Text to read aloud."},
                 "model": {"type": "string", "description": "TTS model ID. Default: qwen-audio-3.0-tts-plus."},
-                "voice": {"type": "string", "description": "Voice ID. Default: longanhuan_v3.6."},
-                "format": {"type": "string", "enum": ["mp3", "pcm", "wav", "opus"], "description": "Audio format. Default mp3."},
-                "sample_rate": {"type": "integer", "description": "Audio sample rate in Hz. Default 22050."},
+                "voice": {
+                    "type": "string",
+                    "description": "Voice ID. Default: the voice configured in Codex Bridge (built-in default longanhuan_v3.6). System and custom voice IDs are accepted.",
+                },
+                "format": {"type": "string", "enum": ["mp3", "pcm", "wav", "opus"], "description": "Audio format. Default: the format configured in Codex Bridge (mp3)."},
+                "sample_rate": {"type": "integer", "description": "Audio sample rate in Hz. Default: the rate configured in Codex Bridge (22050)."},
                 "language_hints": {
                     "type": "array",
                     "items": {"type": "string"},

@@ -249,6 +249,21 @@ Codex 的模型选择器只接受用 Responses 或 Chat Completions 协议的对
 `task_id`，`token_plan_video_status` 查询进度，成功后下载 MP4。任务 ID 有效期为 24 小时。
 图片生成、视频生成、语音合成和语音识别消耗 Token Plan 额度，会产生相应费用。
 
+### 媒体配置界面
+
+Codex Bridge 侧边栏的“媒体”页可配置 Codex 工具的默认值，保存在
+`~/.config/copilot-chatgpt/token-plan-media.json`（权限 600），保存后对下一次工具调用生效，
+无需重启网关。工具调用时显式传入的参数优先于界面默认值。
+
+- **图像**：默认模型、输出尺寸、数量和水印开关。
+- **视频**：默认模型、分辨率、宽高比和时长；时长留空表示不发送该参数、使用模型 API 的默认时长。
+- **语音合成**：默认音色（官方系统音色下拉，也支持直接输入自定义音色 ID）、音频格式、采样率和语言提示。当前模型固定为 `qwen-audio-3.0-tts-plus`。
+- **输出目录**：可指定所有生成结果的保存目录，留空使用 `~/Documents/Codex-Bridge/token-plan-media`。
+
+`qwen-audio-3.0-tts-plus` 的系统音色 ID 必须与该模型匹配，不能混用其他模型的音色；例如
+`longanhuan_v3.6` 是内置默认音色，官方的 `longanlingxin`、`longanlufeng` 也在界面下拉中。
+如需使用复刻音色或其他系统音色，在音色输入框中填写完整 ID 即可。
+
 当前 MCP 工具没有覆盖实时语音 WebSocket（`qwen-audio-3.0-realtime-plus`）。模型清单
 接口会列出它，但普通对话不能直接调用实时语音。接口说明参见官方
 [Token Plan 接入概览](https://help.aliyun.com/zh/model-studio/token-plan-integration-overview)、
